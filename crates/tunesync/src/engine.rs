@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use crate::apply::{apply, default_ranges, discover, Mixer, TrackRange, TuneInstance};
 use crate::clock::{Clock, ClockFollower};
 use crate::log::{Level, LogRing};
-use crate::midi_map::{bpm_text, interpret, Coalescer, Intent, MsgKind, TEMPO_CC, TEMPO_HIGH_CC};
+use crate::midi_map::{bpm_text, interpret, Coalescer, Intent, MsgKind, BYPASS_CC, TEMPO_CC, TEMPO_HIGH_CC};
 use crate::settings::Settings;
 use crate::tune::Spelling;
 
@@ -47,6 +47,8 @@ pub struct Status {
     pub last_result: String,
     pub tunes: usize,
     pub locked: usize,
+    /// Tunes whose slot is bypassed.
+    pub bypassed: usize,
     /// How many changes were applied (the window redraws on a new one).
     pub changes: u64,
     /// How many scans ran.
@@ -261,7 +263,7 @@ impl Engine {
             if st.ignored > 0 && st.ignored_in(now_ms) == 0 {
                 let ch = if st.settings.channel == 0 { "any channel".to_string() } else { format!("ch {}", st.settings.channel) };
                 ignored_line = Some(format!(
-                    "ignored {} message{} (not a Note On, CC {}, {TEMPO_CC} or {TEMPO_HIGH_CC} on {ch}), last: {}",
+                    "ignored {} message{} (not a Note On, CC {}, {TEMPO_CC}, {TEMPO_HIGH_CC} or {BYPASS_CC} on {ch}), last: {}",
                     st.ignored,
                     if st.ignored == 1 { "" } else { "s" },
                     st.settings.scale_cc,
@@ -304,9 +306,11 @@ impl Engine {
                 found = discover(mixer, &self.ranges); // the window shows what LV1 now holds
             }
             let locked = found.iter().filter(|t| t.layout_ok && !t.receive).count();
+            let bypassed = found.iter().filter(|t| t.bypassed == Some(true)).count();
             let mut st = self.lock();
             st.status.tunes = found.len();
             st.status.locked = locked;
+            st.status.bypassed = bypassed;
             st.tunes = found;
             st.status.scans += 1;
             if let Some((summary, last)) = result {

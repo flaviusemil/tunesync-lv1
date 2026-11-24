@@ -86,6 +86,8 @@ pub struct TuneRow {
     pub receive: bool,
     /// The parameters look like Tune RT's (else it is skipped: "unexpected layout").
     pub ok: bool,
+    /// Its insert slot is bypassed.
+    pub bypassed: bool,
 }
 
 /// LV1's tempo, and what last set it.

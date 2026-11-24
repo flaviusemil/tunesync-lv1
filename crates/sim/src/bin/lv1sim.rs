@@ -225,6 +225,7 @@ mod win {
             let reset: unsafe extern "C" fn() = sym(core_dll, "fakecore_reset");
             let param: unsafe extern "C" fn(u32, u32, u32, u32) -> f64 = sym(core_dll, "fakecore_param");
             let counts: unsafe extern "C" fn(*mut u64) = sym(core_dll, "fakecore_counts");
+            let bypass: unsafe extern "C" fn(u32, u32, u32) -> f64 = sym(core_dll, "fakecore_bypass");
             let count = || {
                 let mut v = [0u64; 4];
                 counts(v.as_mut_ptr());
@@ -290,6 +291,21 @@ mod win {
             });
             c.check(param(0, 42, 0, 40) == 3.0, "a note on channel 1 is ignored");
 
+            // CC 23: a song sung without Tune, then back in.
+            rig.send(&[&[0xBF, 23, 127]]);
+            let off = wait_for(3000, || {
+                rig.poll(5);
+                bypass(0, 42, 0) == 1.0 && bypass(0, 43, 2) == 1.0
+            });
+            c.check(off, "CC 23 = 127: Ch 43 and Ch 44 bypassed");
+            c.check(bypass(0, 44, 0) == 0.0, "the Lock Tune (Ch 45) not bypassed");
+            rig.send(&[&[0xBF, 23, 0]]);
+            let back = wait_for(3000, || {
+                rig.poll(5);
+                bypass(0, 42, 0) == 0.0 && bypass(0, 43, 2) == 0.0
+            });
+            c.check(back && param(0, 42, 0, 40) == 3.0, "CC 23 = 0: both in again, still on D");
+
             let preset: Preset = sym(drv, "WMSD_GetPreset");
             let mut size = 0u32;
             preset(ctrl, std::ptr::null_mut(), 0, &mut size, std::ptr::null_mut(), 0);
@@ -330,6 +346,7 @@ mod win {
         let log = std::fs::read_to_string(dir.join("tunesync.log")).unwrap_or_default();
         println!("---- tunesync.log\n{log}----");
         c.check(log.contains("D Harmonic Minor: set 2") && log.contains("skipped 1 locked"), "the change is in the log");
+        c.check(log.contains("Bypass on: set 2") && log.contains("Bypass off: set 2"), "the bypass is in the log");
         println!("lv1sim: {} passed, {} failed", c.0, c.1);
         if c.1 == 0 {
             0

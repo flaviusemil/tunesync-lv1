@@ -136,7 +136,7 @@ fn apply_now() {
     tap(&mut v, &m, &Hit::PickKey(Some(2)));
     tap(&mut v, &m, &Hit::ScaleTile);
     tap(&mut v, &m, &Hit::PickScale(None));
-    assert_eq!(tap(&mut v, &m, &Hit::ApplyNow), vec![Command::ApplyNow(tunesync::midi_map::Intent { pitch_class: Some(2), scale: None })]);
+    assert_eq!(tap(&mut v, &m, &Hit::ApplyNow), vec![Command::ApplyNow(tunesync::midi_map::Intent { pitch_class: Some(2), ..Default::default() })]);
     assert_eq!(tap(&mut v, &m, &Hit::Rescan), vec![Command::Rescan]);
 }
 
@@ -216,6 +216,20 @@ fn tempo_tile_and_sheet() {
     v.sheet = Some(Sheet::Tempo);
     let sheet = texts(&layout(&m, &v, WIDTH, DEFAULT_HEIGHT));
     assert!(sheet.iter().any(|s| s == "is the Scale CC: no tempo"), "{sheet:?}");
+}
+
+/// A bypassed Tune says so on its row, beside its Rcv badge.
+#[test]
+fn a_bypassed_tune_says_so() {
+    let mut m = model();
+    let v = View::new();
+    let count = |m: &Model| texts(&layout(m, &v, WIDTH, DEFAULT_HEIGHT)).iter().filter(|t| *t == "Bypass").count();
+    assert_eq!(count(&m), 0);
+    m.tunes[0].bypassed = true;
+    m.tunes[2].bypassed = true;
+    assert_eq!(count(&m), 2);
+    let page = texts(&layout(&m, &v, WIDTH, DEFAULT_HEIGHT));
+    assert!(page.iter().filter(|t| *t == "Rcv").count() >= 3, "the Rcv badges stay: {page:?}");
 }
 
 /// On the page, a connected input is green whether or not MIDI is arriving (gray read as

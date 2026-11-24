@@ -3,7 +3,7 @@
 //!
 //! Per instance: check the parameters look the way [`crate::tune`] says (else skip it: a
 //! Tune update could reorder them), skip it when its Receive button is on Lock, set the
-//! key in the spelling it already uses, set the scale, read both back.
+//! key in the spelling it already uses, set the scale and the bypass, read them back.
 use crate::midi_map::Intent;
 use crate::tune::*;
 
@@ -25,6 +25,11 @@ pub trait Mixer {
     /// Touch, Control(value), Release on a plug-in parameter's value (cid 11). Returns
     /// whether LV1 accepted the calls; the read-back says whether the value landed.
     fn set(&mut self, track_type: u32, track_index: u32, slot: u32, param: i32, value: f64) -> bool;
+    /// Touch, Control(value), Release on a control of the slot itself (channel
+    /// [`SLOT_INFO`], e.g. [`CID_SLOT_BYPASS`]), as [`Mixer::set`] does for a parameter.
+    fn set_slot(&mut self, _track_type: u32, _track_index: u32, _slot: u32, _cid: i32, _value: f64) -> bool {
+        false
+    }
     /// The track's user name, "" when it has none.
     fn track_name(&mut self, track_type: u32, track_index: u32) -> String;
     /// LV1's system tempo in BPM; `None` when it can't be read.
@@ -76,6 +81,8 @@ pub struct TuneInstance {
     pub scale: Option<u8>,
     /// false = Lock
     pub receive: bool,
+    /// The slot's bypass; `None` when LV1 gave no 0/1 answer.
+    pub bypassed: Option<bool>,
     pub layout_ok: bool,
     /// What did not look right, when !layout_ok.
     pub why: String,
@@ -122,6 +129,15 @@ fn read_named(m: &mut dyn Mixer, t: &TuneInstance, param: i32, names: fn(u8) -> 
     Err(format!("param {param} reads {}{:.3} \"{}\"", if r.ok { "" } else { "(no answer) " }, r.value, r.text))
 }
 
+// The slot's bypass, when LV1 answers a whole 0 or 1.
+fn read_bypass(m: &mut dyn Mixer, t: &TuneInstance) -> Result<bool, String> {
+    let r = m.get(t.track_type, t.track_index, t.slot, SLOT_INFO, CID_SLOT_BYPASS);
+    match whole(r.value) {
+        Some(v @ (0 | 1)) if r.ok => Ok(v == 1),
+        _ => Err(format!("bypass reads {}{:.3}", if r.ok { "" } else { "(no answer) " }, r.value)),
+    }
+}
+
 fn name_it(m: &mut dyn Mixer, r: &TrackRange, t: &mut TuneInstance) {
     t.label = format!("{} {}", r.label, t.track_index + 1);
     t.name = m.track_name(r.track_type, t.track_index);
@@ -156,6 +172,7 @@ pub fn discover(m: &mut dyn Mixer, ranges: &[TrackRange]) -> Vec<TuneInstance> {
                         read_named(m, &t, PARAM_RECEIVE, receive_name)
                     })
                 });
+                t.bypassed = read_bypass(m, &t).ok();
                 match checked {
                     Ok(rcv) => {
                         t.layout_ok = true;
@@ -235,7 +252,9 @@ impl ApplyResult {
 }
 
 /// Sets every unlocked, well-formed instance to `intent`, keeping each one's spelling
-/// (`fallback` for a Tune on a natural key), and reads each change back.
+/// (`fallback` for a Tune on a natural key), and reads each change back. A bypass is only
+/// set where LV1 answered the slot's bypass at the scan: without a reading it couldn't be
+/// checked either.
 pub fn apply(m: &mut dyn Mixer, tunes: &[TuneInstance], intent: &Intent, fallback: Spelling) -> ApplyResult {
     let mut res = ApplyResult { label: intent.label(), ..Default::default() };
     for t in tunes {
@@ -250,30 +269,51 @@ pub fn apply(m: &mut dyn Mixer, tunes: &[TuneInstance], intent: &Intent, fallbac
         let key = intent.pitch_class.and_then(|pc| key_value(pc, keep_spelling(t.key, fallback)));
         let do_key = key.is_some() && key != t.key;
         let do_scale = intent.scale.is_some() && intent.scale != t.scale;
-        if !do_key && !do_scale {
+        let mut err = Vec::new();
+        let bypass = match (intent.bypass, t.bypassed) {
+            (Some(_), None) => {
+                err.push("its bypass can't be read".to_string());
+                None
+            }
+            (Some(want), Some(now)) if want != now => Some(want),
+            _ => None,
+        };
+        if !do_key && !do_scale && bypass.is_none() && err.is_empty() {
             res.unchanged.push(t.where_.clone());
             continue;
         }
-        let mut err = Vec::new();
-        if do_key && !m.set(t.track_type, t.track_index, t.slot, PARAM_KEY, key.unwrap() as f64) {
-            err.push("key not accepted".to_string());
-        }
-        if do_scale && !m.set(t.track_type, t.track_index, t.slot, PARAM_SCALE, intent.scale.unwrap() as f64) {
-            err.push("scale not accepted".to_string());
-        }
-        // Read back what LV1 now shows: the only proof the change landed.
-        if err.is_empty() && do_key {
-            match read_named(m, t, PARAM_KEY, key_name) {
-                Ok(k) if Some(k) == key => {}
-                Ok(k) => err.push(format!("key reads {}", key_name(k).unwrap_or("?"))),
-                Err(why) => err.push(why),
+        // Each one is set, then read back: what LV1 now shows is the only proof it landed.
+        if do_key {
+            if !m.set(t.track_type, t.track_index, t.slot, PARAM_KEY, key.unwrap() as f64) {
+                err.push("key not accepted".to_string());
+            } else {
+                match read_named(m, t, PARAM_KEY, key_name) {
+                    Ok(k) if Some(k) == key => {}
+                    Ok(k) => err.push(format!("key reads {}", key_name(k).unwrap_or("?"))),
+                    Err(why) => err.push(why),
+                }
             }
         }
-        if err.is_empty() && do_scale {
-            match read_named(m, t, PARAM_SCALE, scale_name) {
-                Ok(s) if Some(s) == intent.scale => {}
-                Ok(s) => err.push(format!("scale reads {}", scale_name(s).unwrap_or("?"))),
-                Err(why) => err.push(why),
+        if do_scale {
+            if !m.set(t.track_type, t.track_index, t.slot, PARAM_SCALE, intent.scale.unwrap() as f64) {
+                err.push("scale not accepted".to_string());
+            } else {
+                match read_named(m, t, PARAM_SCALE, scale_name) {
+                    Ok(s) if Some(s) == intent.scale => {}
+                    Ok(s) => err.push(format!("scale reads {}", scale_name(s).unwrap_or("?"))),
+                    Err(why) => err.push(why),
+                }
+            }
+        }
+        if let Some(want) = bypass {
+            if !m.set_slot(t.track_type, t.track_index, t.slot, CID_SLOT_BYPASS, if want { 1.0 } else { 0.0 }) {
+                err.push("bypass not accepted".to_string());
+            } else {
+                match read_bypass(m, t) {
+                    Ok(b) if b == want => {}
+                    Ok(b) => err.push(format!("bypass reads {}", if b { "on" } else { "off" })),
+                    Err(why) => err.push(why),
+                }
             }
         }
         if !err.is_empty() {

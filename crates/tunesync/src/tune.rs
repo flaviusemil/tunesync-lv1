@@ -11,7 +11,11 @@ pub const SEC_PLUGINS: u32 = 4;
 pub const CID_VALUE: i32 = 11;
 pub const CID_SLOT_NAME: i32 = 0;
 pub const CID_SLOT_CODE: i32 = 1;
-/// The "channel" that answers slot identity.
+/// The slot's bypass (LV1's own name for slot control 3, from `WSSectionControlID_ToString`
+/// in MixerCoreSG 17.3: 0 HasContents, 1 Populated, 2 SlotChangeAllowed, 3 Bypass,
+/// 4 Disable, ...): value 1 = bypassed, 0 = in. Same address as the slot identity.
+pub const CID_SLOT_BYPASS: i32 = 3;
+/// The "channel" that answers slot identity (and holds the slot's bypass).
 pub const SLOT_INFO: i32 = -1;
 
 pub const PARAM_SCALE: i32 = 39;

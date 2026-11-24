@@ -369,6 +369,7 @@ fn checks() -> i32 {
         let reset: unsafe extern "C" fn() = std::mem::transmute(csym("fakecore_reset"));
         let param: unsafe extern "C" fn(u32, u32, u32, u32) -> f64 = std::mem::transmute(csym("fakecore_param"));
         let counts: unsafe extern "C" fn(*mut u64) = std::mem::transmute(csym("fakecore_counts"));
+        let bypass: unsafe extern "C" fn(u32, u32, u32) -> f64 = std::mem::transmute(csym("fakecore_bypass"));
         let count = || {
             let mut v = [0u64; 4];
             counts(v.as_mut_ptr());
@@ -431,6 +432,19 @@ fn checks() -> i32 {
             false
         });
         c.check(param(0, 42, 0, 40) == 3.0, "a note on channel 1 is ignored");
+        // CC 23: a song sung without Tune, then back in.
+        rig.send(&[&[0xBF, 23, 127]]);
+        let off = wait_for(3000, || {
+            rig.poll(5);
+            bypass(0, 42, 0) == 1.0 && bypass(0, 43, 2) == 1.0
+        });
+        c.check(off && bypass(0, 44, 0) == 0.0, "RTP: CC 23 = 127 bypasses Ch 43 and Ch 44, not the Lock Tune");
+        rig.send(&[&[0xBF, 23, 0]]);
+        let back = wait_for(3000, || {
+            rig.poll(5);
+            bypass(0, 42, 0) == 0.0 && bypass(0, 43, 2) == 0.0
+        });
+        c.check(back, "RTP: CC 23 = 0 puts both in again");
 
         // CoreMIDI: the virtual source, by name.
         let log_has = |s: &str| std::fs::read_to_string(dir.join("tunesync.log")).unwrap_or_default().matches(s).count();

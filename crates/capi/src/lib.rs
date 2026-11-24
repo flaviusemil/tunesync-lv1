@@ -63,6 +63,8 @@ pub type TsGetFn =
 /// Control(value), Release. LV1's SetMixerControl is asynchronous, and TuneSync reads every
 /// change back right after: wait (bounded, ~400 ms) until a read shows the new value
 /// before the Release, as TuneSync's own LV1 driver does. Return 0 when LV1 accepted it.
+/// A Tune's bypass (CC 23) is a control of the slot, not a parameter, and this vtable has
+/// no call for it yet: under the C API a bypass is logged as "bypass not accepted".
 pub type TsSetFn = Option<unsafe extern "C" fn(ctx: *mut c_void, track_type: u32, track_index: u32, slot: u32, param: i32, value: f64) -> c_int>;
 
 /// The track's user name, NUL-terminated into `out[0..cap)`; returns its length in bytes
@@ -288,7 +290,7 @@ pub unsafe extern "C" fn ts_apply_now(rt: *mut TsRuntime, pitch_class: c_int, sc
             s if (0..NUM_SCALES as c_int).contains(&s) => Some(s as u8),
             _ => return TS_ERR_ARG,
         };
-        let i = Intent { pitch_class: pc, scale: sc };
+        let i = Intent { pitch_class: pc, scale: sc, bypass: None };
         if i.is_empty() {
             return TS_ERR_ARG;
         }
@@ -333,7 +335,7 @@ pub unsafe extern "C" fn ts_settings_set(rt: *mut TsRuntime, ini: *const c_char)
     })
 }
 
-/// The status as JSON: `{"now_ms","tunes","locked","changes","scans","last_midi_ms",
+/// The status as JSON: `{"now_ms","tunes","locked","bypassed","changes","scans","last_midi_ms",
 /// "last_source","last_result","last":{"label","stamp","source","brief","problem"}|null,
 /// "midi":{"ports","open","last_ms"}|null, "rtp":{"enabled","open","error","name","port",
 /// "open_port","advert","session_now_ms","last_midi_ms","peers","found"}|null}`. `midi`/`rtp`
@@ -348,8 +350,9 @@ pub unsafe extern "C" fn ts_status_json(rt: *mut TsRuntime) -> *mut c_char {
 
 /// The Tunes as of the last scan or change, as a JSON array of `{"track_type",
 /// "track_index","slot","label","name","where","key","key_name","scale","scale_name",
-/// "receive","layout_ok","why"}` (`key`/`scale` null when unreadable; `receive` false =
-/// Lock). NULL on a bad handle. Free with ts_string_free.
+/// "receive","bypassed","layout_ok","why"}` (`key`/`scale`/`bypassed` null when unreadable;
+/// `receive` false = Lock; `bypassed` true = the slot is bypassed, CC 23 >= 64).
+/// NULL on a bad handle. Free with ts_string_free.
 #[no_mangle]
 pub unsafe extern "C" fn ts_tunes_json(rt: *mut TsRuntime) -> *mut c_char {
     guard(std::ptr::null_mut(), || runtime(rt).map_or(std::ptr::null_mut(), |r| give(json::tunes(r))))

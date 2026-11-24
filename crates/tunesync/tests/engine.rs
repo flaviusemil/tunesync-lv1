@@ -17,6 +17,9 @@ struct FakeSlot {
     code: String,
     params: BTreeMap<i32, f64>,
     text_override: BTreeMap<i32, String>, // a "Tune update" that reshuffled params
+    /// The slot's bypass as LV1 reads it: 0 in, 1 bypassed (anything else: an LV1 that
+    /// doesn't answer it).
+    bypass: f64,
 }
 
 #[derive(Default)]
@@ -24,6 +27,7 @@ struct FakeMixer {
     slots: BTreeMap<(u32, u32, u32), FakeSlot>,
     names: BTreeMap<(u32, u32), String>,
     refuse: BTreeSet<(u32, u32, u32, i32)>, // sets LV1 accepts but silently ignores
+    refuse_bypass: BTreeSet<(u32, u32, u32)>,
     gets: usize,
     sets: usize,
     /// LV1's system tempo; None = can't be read (an LV1 without it).
@@ -43,6 +47,7 @@ impl FakeMixer {
         s.code = code.into();
         s.params = [(PARAM_KEY, key as f64), (PARAM_SCALE, scale as f64), (PARAM_RECEIVE, if receive { 1.0 } else { 0.0 }), (41, 1.0)].into();
         s.text_override.clear();
+        s.bypass = 0.0;
         s
     }
     fn text_of(param: i32, v: f64) -> String {
@@ -67,6 +72,9 @@ impl FakeMixer {
     fn scale(&self, tt: u32, ti: u32, slot: u32) -> u8 {
         self.slots[&(tt, ti, slot)].params[&PARAM_SCALE] as u8
     }
+    fn bypass(&self, tt: u32, ti: u32, slot: u32) -> f64 {
+        self.slots[&(tt, ti, slot)].bypass
+    }
 }
 
 impl Mixer for FakeMixer {
@@ -80,6 +88,9 @@ impl Mixer for FakeMixer {
                 CID_SLOT_CODE => s.code.clone(),
                 _ => String::new(),
             };
+            if cid == CID_SLOT_BYPASS {
+                r.value = s.bypass;
+            }
             return r;
         }
         if cid != CID_VALUE {
@@ -102,6 +113,22 @@ impl Mixer for FakeMixer {
         match self.slots.get_mut(&(tt, ti, slot)) {
             Some(s) => {
                 s.params.insert(param, v);
+                true
+            }
+            None => false,
+        }
+    }
+    fn set_slot(&mut self, tt: u32, ti: u32, slot: u32, cid: i32, v: f64) -> bool {
+        self.sets += 1;
+        if cid != CID_SLOT_BYPASS {
+            return false;
+        }
+        if self.refuse_bypass.contains(&(tt, ti, slot)) {
+            return true; // accepted, silently not applied
+        }
+        match self.slots.get_mut(&(tt, ti, slot)) {
+            Some(s) => {
+                s.bypass = v;
                 true
             }
             None => false,
@@ -131,7 +158,7 @@ fn cc(ch: u8, c: u8, v: u8) -> [u8; 3] {
     [0xB0 | (ch - 1), c, v]
 }
 fn intent(pc: Option<u8>, scale: Option<u8>) -> Intent {
-    Intent { pitch_class: pc, scale }
+    Intent { pitch_class: pc, scale, bypass: None }
 }
 
 #[test]
@@ -203,6 +230,71 @@ fn discovery_and_apply() {
     let r = apply(&mut empty, &found, &g, Spelling::Sharp);
     assert!(r.summary().contains("no Tune RT found") && r.brief() == "no Tune RT found" && r.problem());
     assert!(empty.gets >= 160 * 8, "every slot of every track was asked");
+}
+
+#[test]
+fn bypass() {
+    let mut m = FakeMixer::default();
+    m.names.insert((0, 42), "Vox 1".into());
+    m.tune(0, 42, 0, 13, 3, true); // Ch 43: A Natural Minor
+    m.tune(0, 43, 2, 5, 2, true); // Ch 44 slot 3
+    m.tune(0, 44, 0, 8, 2, false); // Ch 45: Lock
+    let log = Arc::new(LogRing::default());
+    let e = Engine::new(log.clone());
+    e.configure(&Settings::default());
+    let send = |msg: [u8; 3], t: u64| e.on_midi("RTP iPad", &msg, t);
+    let last = |log: &LogRing| log.snapshot().last().unwrap().text.clone();
+
+    send(cc(16, 23, 127), 1000);
+    e.tick(&mut m, 1030);
+    assert_eq!((m.bypass(0, 42, 0), m.bypass(0, 43, 2)), (1.0, 1.0), "both on Rcv bypassed");
+    assert_eq!(m.bypass(0, 44, 0), 0.0, "the Lock Tune untouched");
+    assert_eq!((m.key(0, 42, 0), m.scale(0, 42, 0)), (13, 3), "key and scale kept");
+    assert_eq!(last(&log), "Bypass on: set 2 (Ch 43 Vox 1, Ch 44 (slot 3)), skipped 1 locked (Ch 45)");
+    assert!(log.snapshot().iter().any(|l| l.text == "RTP iPad CC 23 = 127 (bypass on) ch 16"));
+    let st = e.status();
+    assert_eq!((st.bypassed, st.last.label.as_str(), st.last.brief.as_str()), (2, "Bypass on", "set 2, 1 locked"));
+    assert_eq!(e.tunes().iter().map(|t| t.bypassed).collect::<Vec<_>>(), [Some(true), Some(true), Some(false)], "the window sees it");
+
+    // again: nothing to write
+    let before = m.sets;
+    send(cc(16, 23, 100), 2000);
+    e.tick(&mut m, 2030);
+    assert_eq!(m.sets, before);
+    assert!(last(&log).starts_with("Bypass on: set 0, already there 2"), "{}", last(&log));
+
+    // a song's cue: back in and a new key, one pass
+    send(cc(16, 23, 0), 3000);
+    send(note(16, 62, 100), 3002);
+    e.tick(&mut m, 3040);
+    assert_eq!((m.bypass(0, 42, 0), m.bypass(0, 43, 2), m.key(0, 42, 0)), (0.0, 0.0, 3), "in again, on D");
+    assert!(last(&log).starts_with("D, Bypass off: set 2"), "{}", last(&log));
+    assert_eq!(e.status().bypassed, 0);
+
+    // LV1 takes the bypass but it doesn't land: FAILED, the key still set
+    m.refuse_bypass.insert((0, 43, 2));
+    send(cc(16, 23, 127), 4000);
+    send(note(16, 57, 100), 4001);
+    e.tick(&mut m, 4040);
+    assert!(last(&log).contains("FAILED 1 (Ch 44 (slot 3): bypass reads off)"), "{}", last(&log));
+    assert_eq!((m.key(0, 43, 2), m.bypass(0, 42, 0)), (13, 1.0), "the key landed anyway, Ch 43 bypassed");
+    m.refuse_bypass.clear();
+
+    // an LV1 that doesn't answer a slot's bypass: never written, the key still set
+    m.slots.get_mut(&(0, 43, 2)).unwrap().bypass = -1.0;
+    let found = discover(&mut m, &default_ranges());
+    assert_eq!(found[1].bypassed, None);
+    let before = m.sets;
+    let r = apply(&mut m, &found, &Intent { pitch_class: Some(7), bypass: Some(false), ..Default::default() }, Spelling::Sharp);
+    assert!(r.summary().contains("FAILED 1 (Ch 44 (slot 3): its bypass can't be read)"), "{}", r.summary());
+    assert_eq!((m.key(0, 43, 2), m.bypass(0, 43, 2)), (10, -1.0), "key set, bypass left alone");
+    assert_eq!(m.sets - before, 3, "Ch 43: key and bypass; Ch 44: the key only");
+
+    // a scale CC of 23 is the scale, not a bypass
+    e.configure(&Settings { scale_cc: 23, ..Default::default() });
+    send(cc(16, 23, 2), 6000);
+    e.tick(&mut m, 6040);
+    assert!(last(&log).starts_with("Major: set"), "{}", last(&log));
 }
 
 #[test]

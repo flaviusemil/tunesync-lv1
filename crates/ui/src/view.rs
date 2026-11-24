@@ -317,7 +317,7 @@ impl View {
             }
             Hit::Rescan => out.push(Command::Rescan),
             Hit::ApplyNow => {
-                let i = Intent { pitch_class: self.pick_key, scale: self.pick_scale };
+                let i = Intent { pitch_class: self.pick_key, scale: self.pick_scale, bypass: None };
                 if !i.is_empty() {
                     out.push(Command::ApplyNow(i));
                 }
@@ -600,8 +600,15 @@ pub fn layout(m: &Model, v: &View, w: f32, h: f32) -> Frame {
         b.text(Rect::new(r.x + 12.0, r.y, 62.0, r.h), &t.label, 14.0, 400, FG, Align::Left);
         b.text(Rect::new(r.x + 72.0, r.y, r.w * 0.36 - 72.0, r.h), &t.name, 12.5, 400, DIM, Align::Left);
         let kx = r.x + r.w * 0.36;
-        b.text(Rect::new(kx, r.y, 48.0, r.h), &t.key, 16.0, 700, FG, Align::Left);
-        b.text(Rect::new(kx + 50.0, r.y, r.right() - kx - 50.0 - 80.0, r.h), &t.scale, 13.0, 400, DIM, Align::Left);
+        // a bypassed Tune keeps its key but does nothing: greyed, as LV1 greys its slot
+        let badges = if t.bypassed { 80.0 + 72.0 } else { 80.0 };
+        b.text(Rect::new(kx, r.y, 48.0, r.h), &t.key, 16.0, 700, if t.bypassed { DIM } else { FG }, Align::Left);
+        b.text(Rect::new(kx + 50.0, r.y, r.right() - kx - 50.0 - badges, r.h), &t.scale, 13.0, 400, if t.bypassed { FAINT } else { DIM }, Align::Left);
+        if t.bypassed {
+            let byp = Rect::new(r.right() - 12.0 - 64.0 - 8.0 - 64.0, r.y + 11.0, 64.0, 22.0);
+            b.bx(byp, 11.0, PANEL2, Some(LINE));
+            b.text(byp, "Bypass", 12.0, 600, DIM, Align::Center);
+        }
         let (badge, fg, bg) = if !t.ok {
             ("Skipped", WARN, WARN_TINT)
         } else if t.receive {

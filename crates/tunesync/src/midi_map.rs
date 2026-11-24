@@ -6,6 +6,7 @@
 //!   CC <scale_cc> on the channel, 0..10     scale = that Tune scale number
 //!   CC 21 on the channel, 40..127           LV1's tempo = value BPM
 //!   CC 22 on the channel, 0..127            LV1's tempo = 100 + value BPM
+//!   CC 23 on the channel, 64..127 / 0..63   bypass the Tunes / back in
 //!   MIDI clock (any channel, any source)    LV1's tempo follows it (crate::clock)
 //!   anything else                           ignored (Note Off, other channels, ...)
 //! ```
@@ -18,6 +19,24 @@ use crate::tune::{pitch_class_name, scale_name, NUM_SCALES};
 /// holds until the clock's tempo changes. A `scale_cc` set to the same number wins.
 pub const TEMPO_CC: u8 = 21;
 pub const TEMPO_HIGH_CC: u8 = 22;
+
+/// The CC that bypasses every Tune on Rcv (64..127) or puts it back in (0..63), on the
+/// configured channel: for songs sung without Tune. A `scale_cc` set to 23 wins.
+pub const BYPASS_CC: u8 = 23;
+
+/// What a [`BYPASS_CC`] value asks for: true = bypass.
+pub fn bypass_of(value: u8) -> bool {
+    value >= 64
+}
+
+/// "Bypass on" / "Bypass off": a bypass for the log and the window.
+pub fn bypass_label(on: bool) -> &'static str {
+    if on {
+        "Bypass on"
+    } else {
+        "Bypass off"
+    }
+}
 
 /// The BPM a tempo CC asks for, `None` when it is not one or the value is below LV1's 40.
 pub fn tempo_bpm(cc: u8, value: u8) -> Option<u8> {
@@ -44,13 +63,16 @@ pub struct Intent {
     pub pitch_class: Option<u8>,
     /// 0..10, Tune's own scale numbers
     pub scale: Option<u8>,
+    /// true = bypass the Tunes, false = put them back in
+    pub bypass: Option<bool>,
 }
 
 impl Intent {
     pub fn is_empty(&self) -> bool {
-        self.pitch_class.is_none() && self.scale.is_none()
+        self.pitch_class.is_none() && self.scale.is_none() && self.bypass.is_none()
     }
-    /// "A Natural Minor", "C#/Db" (key only), "Major" (scale only).
+    /// "A Natural Minor", "C#/Db" (key only), "Major" (scale only), "Bypass on",
+    /// "A Major, Bypass off".
     pub fn label(&self) -> String {
         let mut s = self.pitch_class.map(pitch_class_name).unwrap_or_default();
         if let Some(n) = self.scale.and_then(scale_name) {
@@ -58,6 +80,12 @@ impl Intent {
                 s.push(' ');
             }
             s.push_str(n);
+        }
+        if let Some(b) = self.bypass {
+            if !s.is_empty() {
+                s.push_str(", ");
+            }
+            s.push_str(bypass_label(b));
         }
         s
     }
@@ -70,14 +98,16 @@ pub enum MsgKind {
     Scale,
     /// [`TEMPO_CC`] / [`TEMPO_HIGH_CC`]: `value` is the BPM ([`tempo_bpm`]).
     Tempo,
+    /// [`BYPASS_CC`]: `value` is 1 = bypass, 0 = back in.
+    Bypass,
     OutOfRange,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Interpreted {
     pub kind: MsgKind,
-    /// The pitch class for Key, the scale for Scale, the BPM for Tempo, the raw value for
-    /// OutOfRange.
+    /// The pitch class for Key, the scale for Scale, the BPM for Tempo, 1/0 for Bypass, the
+    /// raw value for OutOfRange.
     pub value: u8,
     /// The message for the log, e.g. "Note On 57 (A) vel 100 ch 16"; empty for system
     /// messages (clock, MTC, SysEx), which are never logged.
@@ -138,6 +168,14 @@ pub fn interpret(msg: &[u8], channel: u8, scale_cc: u8) -> Interpreted {
             },
         };
     }
+    if msg[1] == BYPASS_CC && msg[1] != scale_cc {
+        let on = bypass_of(msg[2]);
+        return Interpreted {
+            kind: MsgKind::Bypass,
+            value: on as u8,
+            text: format!("CC {} = {} ({}) ch {ch}", msg[1], msg[2], bypass_label(on).to_lowercase()),
+        };
+    }
     if msg[1] != scale_cc {
         return Interpreted::ignored(text);
     }
@@ -152,8 +190,8 @@ pub fn interpret(msg: &[u8], channel: u8, scale_cc: u8) -> Interpreted {
 }
 
 /// Messages within [`Coalescer::WINDOW_MS`] of the first one are one change: a clip that
-/// sends the scale CC and the key note together gives one pass over the Tunes. The last
-/// key and the last scale in the window win.
+/// sends the scale CC, the key note and the bypass CC together gives one pass over the
+/// Tunes. The last key, scale and bypass in the window win.
 #[derive(Debug, Default)]
 pub struct Coalescer {
     cur: Intent,
@@ -164,16 +202,16 @@ impl Coalescer {
     pub const WINDOW_MS: u64 = 30;
 
     pub fn add(&mut self, m: &Interpreted, now_ms: u64) {
-        if m.kind != MsgKind::Key && m.kind != MsgKind::Scale {
+        if !matches!(m.kind, MsgKind::Key | MsgKind::Scale | MsgKind::Bypass) {
             return;
         }
         if self.cur.is_empty() {
             self.due_at = now_ms + Self::WINDOW_MS;
         }
-        if m.kind == MsgKind::Key {
-            self.cur.pitch_class = Some(m.value);
-        } else {
-            self.cur.scale = Some(m.value);
+        match m.kind {
+            MsgKind::Key => self.cur.pitch_class = Some(m.value),
+            MsgKind::Scale => self.cur.scale = Some(m.value),
+            _ => self.cur.bypass = Some(m.value != 0),
         }
     }
 
@@ -184,6 +222,9 @@ impl Coalescer {
         }
         if i.scale.is_some() {
             self.cur.scale = i.scale;
+        }
+        if i.bypass.is_some() {
+            self.cur.bypass = i.bypass;
         }
         if !self.cur.is_empty() {
             self.due_at = now_ms;
@@ -242,7 +283,14 @@ mod tests {
         assert_eq!(m.value, 3);
         assert!(m.text.contains("Natural Minor"));
         assert_eq!(i(&cc(16, 20, 14)).kind, MsgKind::OutOfRange);
-        assert_eq!(i(&cc(16, 23, 3)).kind, MsgKind::Ignored);
+        assert_eq!(i(&cc(16, 24, 3)).kind, MsgKind::Ignored);
+        let b = i(&cc(16, 23, 127));
+        assert_eq!((b.kind, b.value, b.text.as_str()), (MsgKind::Bypass, 1, "CC 23 = 127 (bypass on) ch 16"));
+        let b = i(&cc(16, 23, 0));
+        assert_eq!((b.kind, b.value, b.text.as_str()), (MsgKind::Bypass, 0, "CC 23 = 0 (bypass off) ch 16"));
+        assert_eq!((i(&cc(16, 23, 63)).value, i(&cc(16, 23, 64)).value), (0, 1), "64 and up bypasses");
+        assert_eq!(i(&cc(15, 23, 127)).kind, MsgKind::Ignored, "bypass is on our channel only");
+        assert_eq!(interpret(&cc(16, 23, 3), 16, 23).kind, MsgKind::Scale, "a scale CC of 23 wins");
         let t = i(&cc(16, 21, 56));
         assert_eq!((t.kind, t.value, t.text.as_str()), (MsgKind::Tempo, 56, "CC 21 = 56 (56 BPM) ch 16"), "a slow ballad");
         let t = i(&cc(16, 22, 28));
@@ -280,16 +328,23 @@ mod tests {
         c.add(&i(&cc(16, 21, 3)), 3000);
         assert!(!c.pending(), "ignored messages are not a change");
         c.add(&i(&note(16, 60, 100)), 4000);
-        c.add_now(&Intent { pitch_class: None, scale: Some(2) }, 4001);
+        c.add_now(&Intent { scale: Some(2), ..Default::default() }, 4001);
         assert_eq!(c.due_in(4001), Some(0), "apply now is due at once");
         let t = c.take();
         assert_eq!((t.pitch_class, t.scale), (Some(0), Some(2)), "apply now merges");
+        c.add(&i(&cc(16, 23, 127)), 5000);
+        c.add(&i(&note(16, 57, 100)), 5005);
+        c.add(&i(&cc(16, 23, 0)), 5010);
+        let t = c.take();
+        assert_eq!((t.pitch_class, t.bypass), (Some(9), Some(false)), "bypass coalesces with the key, the last one wins");
     }
 
     #[test]
     fn labels() {
-        assert_eq!(Intent { pitch_class: Some(9), scale: Some(3) }.label(), "A Natural Minor");
-        assert_eq!(Intent { pitch_class: Some(1), scale: None }.label(), "C#/Db");
-        assert_eq!(Intent { pitch_class: None, scale: Some(2) }.label(), "Major");
+        assert_eq!(Intent { pitch_class: Some(9), scale: Some(3), bypass: None }.label(), "A Natural Minor");
+        assert_eq!(Intent { pitch_class: Some(1), ..Default::default() }.label(), "C#/Db");
+        assert_eq!(Intent { scale: Some(2), ..Default::default() }.label(), "Major");
+        assert_eq!(Intent { bypass: Some(true), ..Default::default() }.label(), "Bypass on");
+        assert_eq!(Intent { pitch_class: Some(9), scale: Some(2), bypass: Some(false) }.label(), "A Major, Bypass off");
     }
 }

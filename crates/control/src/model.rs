@@ -90,6 +90,7 @@ pub fn build(rt: &Runtime, lv1_problem: Option<String>, local_ips: &[String]) ->
                 scale: t.scale.and_then(scale_name).unwrap_or("?").to_string(),
                 receive: t.receive,
                 ok: t.layout_ok,
+                bypassed: t.bypassed == Some(true),
             })
             .collect(),
         log: rt.log().snapshot(),

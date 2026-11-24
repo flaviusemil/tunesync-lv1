@@ -2,6 +2,8 @@
 //! probe proved Tune RT control on LV1 16.5: a plug-in parameter is section 4,
 //! sectionIndex = insert slot, channel = parameter index, controlId 11 = value.
 //!
+//! A slot's own controls (its bypass) are the same with channel -1 and the control's id.
+//!
 //! Only the runtime's worker thread calls in here. SetMixerControl is asynchronous (it
 //! returns at once and a read straight after still shows the old value), so `set` sends
 //! Touch and Control, waits (bounded) until LV1 reads back the new value, then Release:
@@ -15,7 +17,7 @@ use std::time::{Duration, Instant};
 use lv1_surface::abi::{ctl, param, section, MixerControl};
 use lv1_surface::Lv1;
 use tunesync::apply::{Mixer, ParamRead};
-use tunesync::tune::CID_VALUE;
+use tunesync::tune::{CID_VALUE, SLOT_INFO};
 
 /// How long `set` waits for LV1 to show the value.
 pub const SETTLE: Duration = Duration::from_millis(400);
@@ -41,39 +43,47 @@ fn read(lv1: &Lv1, tt: u32, ti: u32, slot: u32, channel: i32, cid: i32) -> Param
     }
 }
 
+// Touch, Control(value), Release: what a surface knob or button does. Touch and Release
+// carry the value as text, as Mackie's do. Waits (bounded) for LV1 to show the value
+// before the Release.
+fn touch_set_release(lv1: &Lv1, tt: u32, ti: u32, slot: u32, channel: i32, cid: i32, value: f64) -> bool {
+    let send = |ctl_type: u32| {
+        let mut c = plugin_control(ctl_type, tt, ti, slot, channel, cid);
+        c.value = value;
+        if ctl_type != ctl::CONTROL {
+            c.set_text(&format!("{value:.6}"));
+        }
+        matches!(lv1.set_control(&c), Ok(0))
+    };
+    if !send(ctl::TOUCH) {
+        return false;
+    }
+    let ok = send(ctl::CONTROL);
+    if ok {
+        let until = Instant::now() + SETTLE;
+        loop {
+            let r = read(lv1, tt, ti, slot, channel, cid);
+            if !r.ok || (r.value - value).abs() < 1e-6 || Instant::now() >= until {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    send(ctl::RELEASE);
+    ok
+}
+
 impl Mixer for Lv1Mixer {
     fn get(&mut self, tt: u32, ti: u32, slot: u32, channel: i32, cid: i32) -> ParamRead {
         read(&self.lv1, tt, ti, slot, channel, cid)
     }
 
     fn set(&mut self, tt: u32, ti: u32, slot: u32, param: i32, value: f64) -> bool {
-        // Touch, Control(value), Release: what a surface knob does. Touch and Release carry
-        // the value as text, as Mackie's do.
-        let lv1 = &*self.lv1;
-        let send = |ctl_type: u32| {
-            let mut c = plugin_control(ctl_type, tt, ti, slot, param, CID_VALUE);
-            c.value = value;
-            if ctl_type != ctl::CONTROL {
-                c.set_text(&format!("{value:.6}"));
-            }
-            matches!(lv1.set_control(&c), Ok(0))
-        };
-        if !send(ctl::TOUCH) {
-            return false;
-        }
-        let ok = send(ctl::CONTROL);
-        if ok {
-            let until = Instant::now() + SETTLE;
-            loop {
-                let r = read(lv1, tt, ti, slot, param, CID_VALUE);
-                if !r.ok || (r.value - value).abs() < 1e-6 || Instant::now() >= until {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(2));
-            }
-        }
-        send(ctl::RELEASE);
-        ok
+        touch_set_release(&self.lv1, tt, ti, slot, param, CID_VALUE, value)
+    }
+
+    fn set_slot(&mut self, tt: u32, ti: u32, slot: u32, cid: i32, value: f64) -> bool {
+        touch_set_release(&self.lv1, tt, ti, slot, SLOT_INFO, cid, value)
     }
 
     fn tempo(&mut self) -> Option<f64> {

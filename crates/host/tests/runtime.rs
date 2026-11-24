@@ -123,7 +123,7 @@ fn rtp_note_sets_every_unlocked_tune() {
     assert!(st2.last.brief.contains("set 1") && st2.last.brief.contains("1 locked"), "{}", st2.last.brief);
 
     // Apply now from the window.
-    rt.apply_now(tunesync::midi_map::Intent { pitch_class: Some(9), scale: None });
+    rt.apply_now(tunesync::midi_map::Intent { pitch_class: Some(9), ..Default::default() });
     assert!(wait_for(2000, || lv1.key(42) == 13.0), "Apply now -> A");
 
     rig.close();

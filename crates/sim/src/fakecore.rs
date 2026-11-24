@@ -10,6 +10,8 @@
 //! - Ch 44 (0, 43) slot 3: Eb Major, Rcv (a flat speller)
 //! - Ch 45 (0, 44) slot 1: F# Major, Lock
 //!
+//! Each slot's bypass is its control 3 at channel -1, as in LV1; all three start "in".
+//!
 //! `fakecore_*` exports let lv1sim inspect and count.
 #![allow(clippy::missing_safety_doc)]
 use std::collections::BTreeMap;
@@ -37,6 +39,9 @@ const SCALES: [&str; 11] = [
 
 type Key = (u32, u32, u32); // track type, track index, slot
 
+/// Where a slot's bypass (channel -1, control 3) is kept among its parameters.
+const BYPASS: u32 = 1003;
+
 static MODEL: Mutex<BTreeMap<Key, BTreeMap<u32, f64>>> = Mutex::new(BTreeMap::new());
 static GETS: AtomicU64 = AtomicU64::new(0);
 static SETS: AtomicU64 = AtomicU64::new(0);
@@ -54,13 +59,19 @@ pub extern "C" fn fakecore_reset() {
     let mut m = model();
     m.clear();
     for (k, key, scale, rcv) in [((0, 42, 0), 13.0, 3.0, 1.0), ((0, 43, 2), 5.0, 2.0, 1.0), ((0, 44, 0), 8.0, 2.0, 0.0)] {
-        m.insert(k, BTreeMap::from([(40, key), (39, scale), (42, rcv), (41, 1.0)]));
+        m.insert(k, BTreeMap::from([(40, key), (39, scale), (42, rcv), (41, 1.0), (BYPASS, 0.0)]));
     }
 }
 
 #[no_mangle]
 pub extern "C" fn fakecore_param(tt: u32, ti: u32, slot: u32, param: u32) -> f64 {
     model().get(&(tt, ti, slot)).and_then(|p| p.get(&param)).copied().unwrap_or(-1.0)
+}
+
+/// The slot's bypass: 1 = bypassed, 0 = in, -1 = no such slot.
+#[no_mangle]
+pub extern "C" fn fakecore_bypass(tt: u32, ti: u32, slot: u32) -> f64 {
+    fakecore_param(tt, ti, slot, BYPASS)
 }
 
 /// gets, sets (Controls), touches, releases
@@ -108,6 +119,9 @@ pub unsafe extern "C" fn GetMixerControlWrapper(_core: *mut c_void, arg: *mut c_
             1 => "LVLM",
             _ => "",
         });
+        if id.control_id == 3 {
+            c.value = p.get(&BYPASS).copied().unwrap_or(0.0);
+        }
         return 0;
     }
     if id.control_id == 11 {
@@ -133,9 +147,10 @@ pub unsafe extern "C" fn SetMixerControlWrapper(_core: *mut c_void, arg: *mut c_
         ctl::RELEASE => {
             RELEASES.fetch_add(1, Ordering::SeqCst);
         }
-        ctl::CONTROL if id.section == section::PLUGINS && id.control_id == 11 => {
+        ctl::CONTROL if id.section == section::PLUGINS && (id.control_id == 11 || (id.channel == u32::MAX && id.control_id == 3)) => {
             SETS.fetch_add(1, Ordering::SeqCst);
-            let (k, param, v) = ((id.track_type, id.track_index, id.section_index), id.channel, c.value);
+            let param = if id.control_id == 3 { BYPASS } else { id.channel };
+            let (k, v) = ((id.track_type, id.track_index, id.section_index), c.value);
             // Asynchronous, as LV1 is: the value shows ~1 ms later.
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(1));

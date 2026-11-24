@@ -30,9 +30,9 @@ pub fn sample() -> Model {
         last: Some(LastChange { label: "A Natural Minor".into(), meta: "21:04:12 · RTP Playback-Mac · set 2, 1 locked".into(), problem: false }),
         tempo: TempoModel { bpm: "128".into(), meta: "21:04:12 · RTP Playback-Mac".into(), problem: false },
         tunes: vec![
-            TuneRow { label: "Ch 43".into(), name: "Vox 1".into(), key: "A".into(), scale: "Natural Minor".into(), receive: true, ok: true },
-            TuneRow { label: "Ch 44".into(), name: "Vox 2".into(), key: "A".into(), scale: "Natural Minor".into(), receive: true, ok: true },
-            TuneRow { label: "Ch 45".into(), name: "BV".into(), key: "E♭".into(), scale: "Major".into(), receive: false, ok: true },
+            TuneRow { label: "Ch 43".into(), name: "Vox 1".into(), key: "A".into(), scale: "Natural Minor".into(), receive: true, ok: true, bypassed: false },
+            TuneRow { label: "Ch 44".into(), name: "Vox 2".into(), key: "A".into(), scale: "Natural Minor".into(), receive: true, ok: true, bypassed: true },
+            TuneRow { label: "Ch 45".into(), name: "BV".into(), key: "E♭".into(), scale: "Major".into(), receive: false, ok: true, bypassed: false },
         ],
         log: vec![
             line("21:04:12", Level::Info, "RTP Playback-Mac Note On 57 (A) vel 100 ch 16"),

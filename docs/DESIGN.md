@@ -1,7 +1,8 @@
 # TuneSync: design
 
 TuneSync is an eMotion LV1 control module that sets the key and scale of every Waves Tune
-Real-Time instance from MIDI, and LV1's system tempo from MIDI clock or a CC. It is its own product with its own DLL, settings and installer.
+Real-Time instance from MIDI, bypasses them by a CC, and sets LV1's system tempo from MIDI
+clock or a CC. It is its own product with its own DLL, settings and installer.
 It is not part of Headlink and does not need Headlink installed. It is open source.
 
 ## Why
@@ -13,6 +14,10 @@ lives with the song in the tracks session, so reordering the set can't put Tune 
 
 **Goals**
 - MIDI from the tracks rig sets the key, and optionally the scale, of every Tune RT in LV1.
+- A CC bypasses every Tune RT, or puts it back in, for songs sung without Tune (added
+  2026-11-24, Flavius: "Can we also disable the plugins via midi?", then "implement the
+  bypass too"). Builder's call: the Tunes TuneSync already drives (on Rcv, Lock left alone),
+  on a fixed CC 23 like the tempo CCs.
 - A local MIDI port by default, with RTP-MIDI (network MIDI) as an option, both chosen in a
   settings window that also shows a log.
 - Honour Tune's own **Receive / Lock** button: a Locked instance is never changed.
@@ -30,7 +35,7 @@ lives with the song in the tracks session, so reordering the set can't put Tune 
   built (see [macOS](#macos)) and waits for its test on a Mac.
 
 **Anti-goals** (failures even if everything else works)
-- Touching anything except a Tune's key and scale, and LV1's system tempo.
+- Touching anything except a Tune's key, scale and bypass, and LV1's system tempo.
 - Blocking or stalling LV1: no LV1 thread ever waits on MIDI, the network or our window.
 - Guessing. If a Tune's parameters don't look the way we expect (a Tune update could reorder
   them), skip that instance and say so in the log.
@@ -50,8 +55,21 @@ channel = parameter index, controlId 11 = value. `text` is the display string.
 |---|---|
 | 0 | Plug-in name: `Tune RT` |
 | 1 | 4-char code: `LVLM` for mono Tune RT (the stereo one is probably `LVLS`, untested) |
+| 3 | The slot's **Bypass**: value 1 = bypassed, 0 = in (0.1.12, see below) |
 
 An empty slot returns empty text.
+
+**The slot's bypass.** LV1 names the slot controls in `WSSectionControlID_ToString`
+(MixerCoreSG 17.3.50, Mac, read from its name table for section 4): 0 HasContents,
+1 Populated, 2 SlotChangeAllowed, **3 Bypass**, 4 Disable, 5 Error, 6 Name, 7 Icon, 8 Meters,
+9 Selected, 10 MenuItem, 11 PageTable, 12 HotPlugin, 13 UpdateScene, 14 RecallSafe, 21 Roles.
+(0 and 1 answer with the name and the code as text, as the spike found.) TuneSync reads
+control 3's value at every scan and writes it the way it writes a parameter (Touch,
+Control(1 or 0), Release), then reads it back. A slot that doesn't answer a whole 0 or 1 is
+never written. That 1 means bypassed is read from the control's name and waits for the rig
+(see "Proven on the rig"); a wrong guess shows as `bypass reads ...` in the log, not as a
+silent change. LV1's "Disable" (4) takes a plug-in out of the chain and can change the rack's
+latency; TuneSync never uses it.
 
 **Tune RT parameters LV1 exposes** (43 of the plug-in's 90, in LV1's own order):
 
@@ -77,6 +95,7 @@ value and text.
 | CC *n* (the scale CC), value 0..10 | Scale = that Tune scale number. Values above 10 are ignored and logged. |
 | CC 21, value 40..127 | LV1's tempo = the value in BPM. Below 40 (LV1's floor) is ignored and logged. |
 | CC 22, value 0..127 | LV1's tempo = 100 + the value (faster songs: 28 = 128 BPM). A scale CC set to 21 or 22 wins. |
+| CC 23, value 64..127 / 0..63 | Bypass every Tune on Rcv / put it back in (0.1.12). Its key and scale are kept. A scale CC set to 23 wins. |
 | MIDI clock (F8, FA, FB, FC), any channel | LV1's tempo follows it: see **Tempo** below. |
 | Anything else | Ignored, including Note Off and messages on other channels. |
 
@@ -103,11 +122,13 @@ This is a fresh scan, so instances added mid-show count. For each instance:
 1. Check its layout: the slot code, the key text matching its value, the Receive text and the
    scale text. If any check fails, skip the instance and log "unexpected Tune layout".
 2. Receive = Lock → skip it and count it as locked.
-3. Set the key with that instance's spelling, then set the scale if the message carried one.
-4. Read both back and log any mismatch.
+3. Set the key with that instance's spelling, then the scale and the bypass if the message
+   carried them. Each one that already holds is not written.
+4. Read each one back and log any mismatch. A failed one does not stop the others.
 
 The result is one log line, e.g. `A Natural Minor -> set 3 (Ch 43 Vox 1, Ch 44 Vox 2, Gp 1),
-skipped 1 locked (Ch 45)`.
+skipped 1 locked (Ch 45)`, or `Bypass on: set 2 (Ch 43 Vox 1, Ch 44 Vox 2), skipped 1 locked
+(Ch 45)`. A CC 23 that comes with a song's note is the same pass: `D, Bypass off: set 2 ...`.
 
 Tune's own Send to All is deliberately not used. Setting each instance directly lets us check
 Lock ourselves and report exactly what changed.
@@ -226,7 +247,8 @@ The window is about 480 px wide. From top to bottom:
      and the reference: CC 21 = 40 to 127 (that BPM), CC 22 = 0 to 127 (100 + value), MIDI
      clock followed. A CC that is also the Scale CC says so there.
 4. **Tunes:** one 44 px row per instance with its track, key, scale and a Rcv/Lock badge,
-   plus a **Rescan** button. The list refreshes when the window opens and after each change.
+   plus a **Rescan** button. A bypassed Tune is greyed with a **Bypass** badge beside it
+   (0.1.12). The list refreshes when the window opens and after each change.
 5. **Apply now:** Key and Scale tiles (each opens a picker sheet) and a big Apply button. It
    checks the link at soundcheck without the tracks rig, and goes through the same apply path,
    so Locked Tunes are skipped.
@@ -314,6 +336,7 @@ Ch 1-3 (slot 2):
 | Surface re-created | loading another session destroyed and re-created the surface: stop + start in 32 ms, UDP 5004 re-bound |
 | Control Surfaces status (0.1.9, 2026-11-24) | LV1 lists TuneSync as "ON" in green with the iPad connected over RTP-MIDI; LV1 took every SurfaceStatus param (no refusal logged) |
 | Tile picture (0.1.10, 2026-11-24) | Setup > System Inventory > CONTROLS shows TuneSync's own picture instead of LV1's "Control WSG" one (Windows, 175 %) |
+| Bypass by CC 23 (0.1.12) | Not yet checked on a real LV1: which value of slot control 3 means bypassed, and that LV1 takes it from a surface. Wine and Mac simulators pass (Ch 43 and Ch 44 bypassed and back, the Lock Tune left alone) |
 | macOS: real LV1 (0.1.10, 2026-11-24) | LV1 17.3.108 on macOS 12.7.6 (Intel), installed with install.sh: TuneSync loaded and listed; RTP-MIDI from the iPad, CC 21 = 63 -> `[ok] Tempo 63 BPM (was 120)`; no picture or status refusal logged. The first start found UDP 5004 taken (macOS's own network MIDI session), so RTP-MIDI was moved to 5007 by hand |
 
 **A Mac over the network (2026-11-23, macOS 12.7.6, Audio MIDI Setup's network session, both
@@ -568,6 +591,10 @@ LV1 DLL runs: the worker, TuneSync's own MIDI input by name, RTP-MIDI with DNS-S
 `get`/`set` return 0 when LV1 answered, so LV1's own result passes straight through. `set`
 does what `crates/control/src/mixer.rs` does: Touch, Control, wait (bounded) until a read
 shows the value, Release, because TuneSync reads every change back.
+
+A Tune's bypass (CC 23) is a control of the slot (channel -1, control 3), which `set` can't
+address, so under the C API a bypass is logged as "bypass not accepted". Bypass needs a new
+vtable call (a `set_slot`) and a Headlink that fills it; until then, nothing else changes.
 
 **Threads.** The vtable is called only from the runtime's worker thread, one call at a
 time; never from a thread that calls `ts_*`, never from the host's own threads. Each call
