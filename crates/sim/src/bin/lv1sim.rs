@@ -306,6 +306,20 @@ mod win {
             });
             c.check(back && param(0, 42, 0, 40) == 3.0, "CC 23 = 0: both in again, still on D");
 
+            // CC 24 / 25: only the Tune on Ch 44, then back in.
+            rig.send(&[&[0xBF, 24, 44]]);
+            let one = wait_for(3000, || {
+                rig.poll(5);
+                bypass(0, 43, 2) == 1.0
+            });
+            c.check(one && bypass(0, 42, 0) == 0.0, "CC 24 = 44: only Ch 44 bypassed");
+            rig.send(&[&[0xBF, 25, 44]]);
+            let back = wait_for(3000, || {
+                rig.poll(5);
+                bypass(0, 43, 2) == 0.0
+            });
+            c.check(back, "CC 25 = 44: Ch 44 in again");
+
             let preset: Preset = sym(drv, "WMSD_GetPreset");
             let mut size = 0u32;
             preset(ctrl, std::ptr::null_mut(), 0, &mut size, std::ptr::null_mut(), 0);
@@ -347,6 +361,7 @@ mod win {
         println!("---- tunesync.log\n{log}----");
         c.check(log.contains("D Harmonic Minor: set 2") && log.contains("skipped 1 locked"), "the change is in the log");
         c.check(log.contains("Bypass on: set 2") && log.contains("Bypass off: set 2"), "the bypass is in the log");
+        c.check(log.contains("Bypass on Ch 44: set 1 (Ch 44 (slot 3))") && log.contains("Bypass off Ch 44: set 1"), "one channel's bypass is in the log");
         println!("lv1sim: {} passed, {} failed", c.0, c.1);
         if c.1 == 0 {
             0

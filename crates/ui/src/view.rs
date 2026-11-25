@@ -317,7 +317,7 @@ impl View {
             }
             Hit::Rescan => out.push(Command::Rescan),
             Hit::ApplyNow => {
-                let i = Intent { pitch_class: self.pick_key, scale: self.pick_scale, bypass: None };
+                let i = Intent { pitch_class: self.pick_key, scale: self.pick_scale, ..Default::default() };
                 if !i.is_empty() {
                     out.push(Command::ApplyNow(i));
                 }

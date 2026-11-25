@@ -7,6 +7,7 @@
 //!   CC 21 on the channel, 40..127           LV1's tempo = value BPM
 //!   CC 22 on the channel, 0..127            LV1's tempo = 100 + value BPM
 //!   CC 23 on the channel, 64..127 / 0..63   bypass the Tunes / back in
+//!   CC 24 / CC 25 on the channel, 1..127    bypass the Tunes on that Ch / back in
 //!   MIDI clock (any channel, any source)    LV1's tempo follows it (crate::clock)
 //!   anything else                           ignored (Note Off, other channels, ...)
 //! ```
@@ -23,6 +24,13 @@ pub const TEMPO_HIGH_CC: u8 = 22;
 /// The CC that bypasses every Tune on Rcv (64..127) or puts it back in (0..63), on the
 /// configured channel: for songs sung without Tune. A `scale_cc` set to 23 wins.
 pub const BYPASS_CC: u8 = 23;
+
+/// The CCs that bypass (24) or put back in (25) the Tunes of one channel, on the configured
+/// channel: the value is the channel's number as LV1 shows it (CC 24 = 43: the Tune on
+/// Ch 43), 1..127. Several in one cue address several channels. A `scale_cc` set to the
+/// same number wins.
+pub const CH_BYPASS_CC: u8 = 24;
+pub const CH_BACK_IN_CC: u8 = 25;
 
 /// What a [`BYPASS_CC`] value asks for: true = bypass.
 pub fn bypass_of(value: u8) -> bool {
@@ -65,14 +73,68 @@ pub struct Intent {
     pub scale: Option<u8>,
     /// true = bypass the Tunes, false = put them back in
     pub bypass: Option<bool>,
+    /// The channels (bit n = Ch n, 1..127) whose Tunes to bypass ([`CH_BYPASS_CC`]) or put
+    /// back in ([`CH_BACK_IN_CC`]); for those channels this wins over `bypass`. Never both.
+    pub ch_bypass: u128,
+    pub ch_back_in: u128,
+}
+
+fn bit(ch: u32) -> u128 {
+    if (1..=127).contains(&ch) {
+        1 << ch
+    } else {
+        0
+    }
+}
+
+// "Ch 43, Ch 44": the channels of a mask.
+fn channels(mask: u128) -> String {
+    (1..=127u32).filter(|&c| mask & bit(c) != 0).map(|c| format!("Ch {c}")).collect::<Vec<_>>().join(", ")
 }
 
 impl Intent {
+    /// What this change asks of the Tunes on Ch `ch` (1..127): its own word, else `bypass`.
+    pub fn channel_bypass(&self, ch: u32) -> Option<bool> {
+        if self.ch_bypass & bit(ch) != 0 {
+            Some(true)
+        } else if self.ch_back_in & bit(ch) != 0 {
+            Some(false)
+        } else {
+            self.bypass
+        }
+    }
+
+    /// Bypass (`on`) or put back in the Tunes on Ch `ch`, over anything said for it before.
+    pub fn set_channel_bypass(&mut self, ch: u32, on: bool) {
+        let b = bit(ch);
+        let (add, drop) = if on { (&mut self.ch_bypass, &mut self.ch_back_in) } else { (&mut self.ch_back_in, &mut self.ch_bypass) };
+        *add |= b;
+        *drop &= !b;
+    }
+
+    /// Bypass or put back in every Tune: what was said for single channels is dropped.
+    pub fn set_bypass(&mut self, on: bool) {
+        self.bypass = Some(on);
+        self.ch_bypass = 0;
+        self.ch_back_in = 0;
+    }
+
+    /// Whether this change is for only some channels' Tunes (CC 24/25 alone): the others
+    /// are not part of it.
+    pub fn channels_only(&self) -> bool {
+        self.pitch_class.is_none() && self.scale.is_none() && self.bypass.is_none() && (self.ch_bypass | self.ch_back_in) != 0
+    }
+
+    /// "Ch 43, Ch 44": the channels this change names on their own.
+    pub fn channel_list(&self) -> String {
+        channels(self.ch_bypass | self.ch_back_in)
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.pitch_class.is_none() && self.scale.is_none() && self.bypass.is_none()
+        self.pitch_class.is_none() && self.scale.is_none() && self.bypass.is_none() && self.ch_bypass == 0 && self.ch_back_in == 0
     }
     /// "A Natural Minor", "C#/Db" (key only), "Major" (scale only), "Bypass on",
-    /// "A Major, Bypass off".
+    /// "A Major, Bypass off", "Bypass on Ch 43, Ch 44", "D, Bypass off, Bypass on Ch 43".
     pub fn label(&self) -> String {
         let mut s = self.pitch_class.map(pitch_class_name).unwrap_or_default();
         if let Some(n) = self.scale.and_then(scale_name) {
@@ -81,11 +143,16 @@ impl Intent {
             }
             s.push_str(n);
         }
-        if let Some(b) = self.bypass {
+        let parts = [
+            self.bypass.map(|b| bypass_label(b).to_string()),
+            (self.ch_bypass != 0).then(|| format!("{} {}", bypass_label(true), channels(self.ch_bypass))),
+            (self.ch_back_in != 0).then(|| format!("{} {}", bypass_label(false), channels(self.ch_back_in))),
+        ];
+        for p in parts.into_iter().flatten() {
             if !s.is_empty() {
                 s.push_str(", ");
             }
-            s.push_str(bypass_label(b));
+            s.push_str(&p);
         }
         s
     }
@@ -100,6 +167,9 @@ pub enum MsgKind {
     Tempo,
     /// [`BYPASS_CC`]: `value` is 1 = bypass, 0 = back in.
     Bypass,
+    /// [`CH_BYPASS_CC`] / [`CH_BACK_IN_CC`]: `value` is the channel, 1..127.
+    ChBypassOn,
+    ChBypassOff,
     OutOfRange,
 }
 
@@ -107,7 +177,7 @@ pub enum MsgKind {
 pub struct Interpreted {
     pub kind: MsgKind,
     /// The pitch class for Key, the scale for Scale, the BPM for Tempo, 1/0 for Bypass, the
-    /// raw value for OutOfRange.
+    /// channel for ChBypassOn/Off, the raw value for OutOfRange.
     pub value: u8,
     /// The message for the log, e.g. "Note On 57 (A) vel 100 ch 16"; empty for system
     /// messages (clock, MTC, SysEx), which are never logged.
@@ -176,6 +246,17 @@ pub fn interpret(msg: &[u8], channel: u8, scale_cc: u8) -> Interpreted {
             text: format!("CC {} = {} ({}) ch {ch}", msg[1], msg[2], bypass_label(on).to_lowercase()),
         };
     }
+    if (msg[1] == CH_BYPASS_CC || msg[1] == CH_BACK_IN_CC) && msg[1] != scale_cc {
+        let on = msg[1] == CH_BYPASS_CC;
+        if msg[2] == 0 {
+            return Interpreted { kind: MsgKind::OutOfRange, value: 0, text: format!("CC {} = 0 ch {ch} ignored: channels are 1-127", msg[1]) };
+        }
+        return Interpreted {
+            kind: if on { MsgKind::ChBypassOn } else { MsgKind::ChBypassOff },
+            value: msg[2],
+            text: format!("CC {} = {} ({} Ch {}) ch {ch}", msg[1], msg[2], bypass_label(on).to_lowercase(), msg[2]),
+        };
+    }
     if msg[1] != scale_cc {
         return Interpreted::ignored(text);
     }
@@ -191,7 +272,8 @@ pub fn interpret(msg: &[u8], channel: u8, scale_cc: u8) -> Interpreted {
 
 /// Messages within [`Coalescer::WINDOW_MS`] of the first one are one change: a clip that
 /// sends the scale CC, the key note and the bypass CC together gives one pass over the
-/// Tunes. The last key, scale and bypass in the window win.
+/// Tunes. The last key, scale and bypass in the window win; a CC 23 drops what came before
+/// it for single channels (CC 24/25), one that comes after it holds for its channel.
 #[derive(Debug, Default)]
 pub struct Coalescer {
     cur: Intent,
@@ -202,7 +284,7 @@ impl Coalescer {
     pub const WINDOW_MS: u64 = 30;
 
     pub fn add(&mut self, m: &Interpreted, now_ms: u64) {
-        if !matches!(m.kind, MsgKind::Key | MsgKind::Scale | MsgKind::Bypass) {
+        if !matches!(m.kind, MsgKind::Key | MsgKind::Scale | MsgKind::Bypass | MsgKind::ChBypassOn | MsgKind::ChBypassOff) {
             return;
         }
         if self.cur.is_empty() {
@@ -211,7 +293,8 @@ impl Coalescer {
         match m.kind {
             MsgKind::Key => self.cur.pitch_class = Some(m.value),
             MsgKind::Scale => self.cur.scale = Some(m.value),
-            _ => self.cur.bypass = Some(m.value != 0),
+            MsgKind::Bypass => self.cur.set_bypass(m.value != 0),
+            _ => self.cur.set_channel_bypass(u32::from(m.value), m.kind == MsgKind::ChBypassOn),
         }
     }
 
@@ -223,8 +306,8 @@ impl Coalescer {
         if i.scale.is_some() {
             self.cur.scale = i.scale;
         }
-        if i.bypass.is_some() {
-            self.cur.bypass = i.bypass;
+        if let Some(b) = i.bypass {
+            self.cur.set_bypass(b);
         }
         if !self.cur.is_empty() {
             self.due_at = now_ms;
@@ -283,7 +366,7 @@ mod tests {
         assert_eq!(m.value, 3);
         assert!(m.text.contains("Natural Minor"));
         assert_eq!(i(&cc(16, 20, 14)).kind, MsgKind::OutOfRange);
-        assert_eq!(i(&cc(16, 24, 3)).kind, MsgKind::Ignored);
+        assert_eq!(i(&cc(16, 26, 3)).kind, MsgKind::Ignored);
         let b = i(&cc(16, 23, 127));
         assert_eq!((b.kind, b.value, b.text.as_str()), (MsgKind::Bypass, 1, "CC 23 = 127 (bypass on) ch 16"));
         let b = i(&cc(16, 23, 0));
@@ -291,6 +374,14 @@ mod tests {
         assert_eq!((i(&cc(16, 23, 63)).value, i(&cc(16, 23, 64)).value), (0, 1), "64 and up bypasses");
         assert_eq!(i(&cc(15, 23, 127)).kind, MsgKind::Ignored, "bypass is on our channel only");
         assert_eq!(interpret(&cc(16, 23, 3), 16, 23).kind, MsgKind::Scale, "a scale CC of 23 wins");
+        let b = i(&cc(16, 24, 43));
+        assert_eq!((b.kind, b.value, b.text.as_str()), (MsgKind::ChBypassOn, 43, "CC 24 = 43 (bypass on Ch 43) ch 16"));
+        let b = i(&cc(16, 25, 127));
+        assert_eq!((b.kind, b.value, b.text.as_str()), (MsgKind::ChBypassOff, 127, "CC 25 = 127 (bypass off Ch 127) ch 16"));
+        let z = i(&cc(16, 24, 0));
+        assert_eq!((z.kind, z.text.as_str()), (MsgKind::OutOfRange, "CC 24 = 0 ch 16 ignored: channels are 1-127"));
+        assert_eq!(i(&cc(15, 24, 43)).kind, MsgKind::Ignored, "a channel's bypass is on our channel only");
+        assert_eq!(interpret(&cc(16, 25, 3), 16, 25).kind, MsgKind::Scale, "a scale CC of 25 wins");
         let t = i(&cc(16, 21, 56));
         assert_eq!((t.kind, t.value, t.text.as_str()), (MsgKind::Tempo, 56, "CC 21 = 56 (56 BPM) ch 16"), "a slow ballad");
         let t = i(&cc(16, 22, 28));
@@ -337,14 +428,43 @@ mod tests {
         c.add(&i(&cc(16, 23, 0)), 5010);
         let t = c.take();
         assert_eq!((t.pitch_class, t.bypass), (Some(9), Some(false)), "bypass coalesces with the key, the last one wins");
+
+        // One channel's Tunes: several in one window, the last word per channel wins.
+        c.add(&i(&cc(16, 24, 43)), 6000);
+        c.add(&i(&cc(16, 24, 44)), 6001);
+        c.add(&i(&cc(16, 25, 43)), 6002);
+        let t = c.take();
+        assert_eq!((t.bypass, t.channel_bypass(44), t.channel_bypass(43), t.channel_bypass(45)), (None, Some(true), Some(false), None));
+        // CC 23 after a channel's bypass: every Tune, the channel's word dropped.
+        c.add(&i(&cc(16, 24, 43)), 7000);
+        c.add(&i(&cc(16, 23, 0)), 7001);
+        let t = c.take();
+        assert_eq!((t.bypass, t.channel_bypass(43), t.ch_bypass), (Some(false), Some(false), 0), "Ch 43 follows CC 23 = 0");
+        // A channel's bypass after CC 23: that channel differs from the rest.
+        c.add(&i(&cc(16, 23, 127)), 8000);
+        c.add(&i(&cc(16, 25, 43)), 8001);
+        let t = c.take();
+        assert_eq!((t.bypass, t.channel_bypass(43), t.channel_bypass(44)), (Some(true), Some(false), Some(true)));
+        c.add(&i(&cc(16, 24, 0)), 9000);
+        assert!(!c.pending(), "CC 24 = 0 is no change");
     }
 
     #[test]
     fn labels() {
-        assert_eq!(Intent { pitch_class: Some(9), scale: Some(3), bypass: None }.label(), "A Natural Minor");
+        assert_eq!(Intent { pitch_class: Some(9), scale: Some(3), ..Default::default() }.label(), "A Natural Minor");
         assert_eq!(Intent { pitch_class: Some(1), ..Default::default() }.label(), "C#/Db");
         assert_eq!(Intent { scale: Some(2), ..Default::default() }.label(), "Major");
         assert_eq!(Intent { bypass: Some(true), ..Default::default() }.label(), "Bypass on");
-        assert_eq!(Intent { pitch_class: Some(9), scale: Some(2), bypass: Some(false) }.label(), "A Major, Bypass off");
+        assert_eq!(Intent { pitch_class: Some(9), scale: Some(2), bypass: Some(false), ..Default::default() }.label(), "A Major, Bypass off");
+        let mut c = Coalescer::default();
+        for (cc_, v) in [(24, 44), (24, 43), (25, 45)] {
+            c.add(&i(&cc(16, cc_, v)), 0);
+        }
+        assert_eq!(c.take().label(), "Bypass on Ch 43, Ch 44, Bypass off Ch 45");
+        for (cc_, v) in [(23, 0), (24, 43)] {
+            c.add(&i(&cc(16, cc_, v)), 0);
+        }
+        c.add(&i(&note(16, 62, 100)), 0);
+        assert_eq!(c.take().label(), "D, Bypass off, Bypass on Ch 43");
     }
 }

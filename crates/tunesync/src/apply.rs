@@ -195,6 +195,8 @@ pub fn discover(m: &mut dyn Mixer, ranges: &[TrackRange]) -> Vec<TuneInstance> {
 pub struct ApplyResult {
     /// What was asked for, e.g. "C#/Db Natural Minor".
     pub label: String,
+    /// "Ch 50" when the change was for only those channels' Tunes (CC 24/25), "" for all.
+    pub scope: String,
     pub set: Vec<String>,
     pub unchanged: Vec<String>,
     pub locked: Vec<String>,
@@ -211,11 +213,20 @@ impl ApplyResult {
         !self.failed.is_empty() || !self.bad.is_empty() || self.total() == 0
     }
 
+    // "no Tune RT found", or "no Tune RT on Ch 50" for a change to one channel's Tunes.
+    fn none(&self) -> String {
+        if self.scope.is_empty() {
+            "no Tune RT found".into()
+        } else {
+            format!("no Tune RT on {}", self.scope)
+        }
+    }
+
     /// One log line.
     pub fn summary(&self) -> String {
         let mut s = format!("{}: ", self.label);
         if self.total() == 0 {
-            return s + "no Tune RT found";
+            return s + &self.none();
         }
         s += &format!("set {}", self.set.len());
         if !self.set.is_empty() {
@@ -239,7 +250,7 @@ impl ApplyResult {
     /// "set 2, 1 locked": the window's last-change banner.
     pub fn brief(&self) -> String {
         if self.total() == 0 {
-            return "no Tune RT found".into();
+            return self.none();
         }
         let mut s = format!("set {}", self.set.len());
         for (n, what) in [(self.unchanged.len(), "already there"), (self.locked.len(), "locked"), (self.bad.len(), "unexpected"), (self.failed.len(), "FAILED")] {
@@ -254,10 +265,19 @@ impl ApplyResult {
 /// Sets every unlocked, well-formed instance to `intent`, keeping each one's spelling
 /// (`fallback` for a Tune on a natural key), and reads each change back. A bypass is only
 /// set where LV1 answered the slot's bypass at the scan: without a reading it couldn't be
-/// checked either.
+/// checked either. A change for some channels only (CC 24/25) leaves the other Tunes out,
+/// even from the counts.
 pub fn apply(m: &mut dyn Mixer, tunes: &[TuneInstance], intent: &Intent, fallback: Spelling) -> ApplyResult {
     let mut res = ApplyResult { label: intent.label(), ..Default::default() };
+    if intent.channels_only() {
+        res.scope = intent.channel_list();
+    }
     for t in tunes {
+        // Channels are track type 0 ("Ch"); a Gp or Fx Tune only follows CC 23.
+        let want_bypass = if t.track_type == 0 { intent.channel_bypass(t.track_index + 1) } else { intent.bypass };
+        if intent.channels_only() && want_bypass.is_none() {
+            continue;
+        }
         if !t.layout_ok {
             res.bad.push(format!("{}: {}", t.where_, t.why));
             continue;
@@ -270,7 +290,7 @@ pub fn apply(m: &mut dyn Mixer, tunes: &[TuneInstance], intent: &Intent, fallbac
         let do_key = key.is_some() && key != t.key;
         let do_scale = intent.scale.is_some() && intent.scale != t.scale;
         let mut err = Vec::new();
-        let bypass = match (intent.bypass, t.bypassed) {
+        let bypass = match (want_bypass, t.bypassed) {
             (Some(_), None) => {
                 err.push("its bypass can't be read".to_string());
                 None

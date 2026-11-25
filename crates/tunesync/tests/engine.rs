@@ -158,7 +158,7 @@ fn cc(ch: u8, c: u8, v: u8) -> [u8; 3] {
     [0xB0 | (ch - 1), c, v]
 }
 fn intent(pc: Option<u8>, scale: Option<u8>) -> Intent {
-    Intent { pitch_class: pc, scale, bypass: None }
+    Intent { pitch_class: pc, scale, ..Default::default() }
 }
 
 #[test]
@@ -295,6 +295,66 @@ fn bypass() {
     send(cc(16, 23, 2), 6000);
     e.tick(&mut m, 6040);
     assert!(last(&log).starts_with("Major: set"), "{}", last(&log));
+}
+
+#[test]
+fn channel_bypass() {
+    let mut m = FakeMixer::default();
+    m.names.insert((0, 42), "Vox 1".into());
+    m.tune(0, 42, 0, 13, 3, true); // Ch 43: A Natural Minor
+    m.tune(0, 43, 2, 5, 2, true); // Ch 44 slot 3
+    m.tune(0, 44, 0, 8, 2, false); // Ch 45: Lock
+    m.tune_code(1, 0, 1, 1, 2, true, "LVLS"); // Gp 1 slot 2
+    let log = Arc::new(LogRing::default());
+    let e = Engine::new(log.clone());
+    e.configure(&Settings::default());
+    let send = |msg: [u8; 3], t: u64| e.on_midi("RTP iPad", &msg, t);
+    let last = |log: &LogRing| log.snapshot().last().map(|l| (l.level, l.text.clone())).unwrap();
+    let bypasses = |m: &FakeMixer| [m.bypass(0, 42, 0), m.bypass(0, 43, 2), m.bypass(0, 44, 0), m.bypass(1, 0, 1)];
+
+    // CC 24 = 44: only the Tune on Ch 44; the others are not part of the change at all.
+    send(cc(16, 24, 44), 1000);
+    e.tick(&mut m, 1030);
+    assert_eq!(bypasses(&m), [0.0, 1.0, 0.0, 0.0]);
+    assert_eq!(last(&log), (Level::Ok, "Bypass on Ch 44: set 1 (Ch 44 (slot 3))".to_string()));
+    assert!(log.snapshot().iter().any(|l| l.text == "RTP iPad CC 24 = 44 (bypass on Ch 44) ch 16"));
+    let st = e.status();
+    assert_eq!((st.bypassed, st.last.label.as_str(), st.last.brief.as_str()), (1, "Bypass on Ch 44", "set 1"));
+
+    // A Tune on Lock stays as it is, even named.
+    send(cc(16, 24, 45), 2000);
+    e.tick(&mut m, 2030);
+    assert_eq!(bypasses(&m), [0.0, 1.0, 0.0, 0.0]);
+    assert_eq!(last(&log).1, "Bypass on Ch 45: set 0, skipped 1 locked (Ch 45)");
+
+    // A channel without a Tune, and Ch 1 is not Gp 1.
+    send(cc(16, 24, 50), 3000);
+    e.tick(&mut m, 3030);
+    assert_eq!(last(&log), (Level::Warn, "Bypass on Ch 50: no Tune RT on Ch 50".to_string()));
+    send(cc(16, 24, 1), 3500);
+    e.tick(&mut m, 3530);
+    assert_eq!((last(&log).1.as_str(), m.bypass(1, 0, 1)), ("Bypass on Ch 1: no Tune RT on Ch 1", 0.0));
+
+    // CC 23 = 127 with CC 25 = 43 in the same cue: every Tune bypassed but Ch 43's.
+    let sets = m.sets;
+    send(cc(16, 23, 127), 4000);
+    send(cc(16, 25, 43), 4002);
+    e.tick(&mut m, 4040);
+    assert_eq!(bypasses(&m), [0.0, 1.0, 0.0, 1.0]);
+    assert_eq!(m.sets - sets, 1, "only Gp 1 written");
+    assert_eq!(
+        last(&log).1,
+        "Bypass on, Bypass off Ch 43: set 1 (Gp 1 (slot 2)), already there 2 (Ch 43 Vox 1, Ch 44 (slot 3)), skipped 1 locked (Ch 45)"
+    );
+
+    // The next song's cue: a key for every Tune, Ch 44 back in, Gp 1 left bypassed.
+    send(cc(16, 25, 44), 5000);
+    send(note(16, 62, 100), 5001);
+    e.tick(&mut m, 5040);
+    assert_eq!(bypasses(&m), [0.0, 0.0, 0.0, 1.0]);
+    assert_eq!((m.key(0, 42, 0), m.key(0, 43, 2), m.key(1, 0, 1), m.key(0, 44, 0)), (3, 3, 3, 8), "D on every Rcv Tune, the Lock one kept");
+    assert!(last(&log).1.starts_with("D, Bypass off Ch 44: set 3"), "{}", last(&log).1);
+    assert_eq!(e.status().bypassed, 1);
 }
 
 #[test]

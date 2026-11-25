@@ -1,8 +1,9 @@
 # TuneSync: design
 
 TuneSync is an eMotion LV1 control module that sets the key and scale of every Waves Tune
-Real-Time instance from MIDI, bypasses them by a CC, and sets LV1's system tempo from MIDI
-clock or a CC. It is its own product with its own DLL, settings and installer.
+Real-Time instance from MIDI, bypasses them (all, or one channel's) by a CC, and sets LV1's
+system tempo from MIDI clock or a CC. It is its own product with its own DLL, settings and
+installer.
 It is not part of Headlink and does not need Headlink installed. It is open source.
 
 ## Why
@@ -18,6 +19,13 @@ lives with the song in the tracks session, so reordering the set can't put Tune 
   2026-11-24, Flavius: "Can we also disable the plugins via midi?", then "implement the
   bypass too"). Builder's call: the Tunes TuneSync already drives (on Rcv, Lock left alone),
   on a fixed CC 23 like the tempo CCs.
+- Two more CCs bypass, or put back in, only the Tunes of one channel (added 2026-11-26,
+  Flavius: "we could also add a way to turn on or off only certain instances", then "we need
+  to implement that functionality" = skip the questions). Builder's calls: fixed CC 24
+  (bypass) and CC 25 (back in) whose value is the channel's number as LV1 shows it, so a cue
+  needs no setup in TuneSync and survives a session change; several in one cue for several
+  channels; Lock still wins; only input channels 1-127 (a CC value stops at 127, and a Gp or
+  Fx Tune follows CC 23 only).
 - A local MIDI port by default, with RTP-MIDI (network MIDI) as an option, both chosen in a
   settings window that also shows a log.
 - Honour Tune's own **Receive / Lock** button: a Locked instance is never changed.
@@ -96,6 +104,7 @@ value and text.
 | CC 21, value 40..127 | LV1's tempo = the value in BPM. Below 40 (LV1's floor) is ignored and logged. |
 | CC 22, value 0..127 | LV1's tempo = 100 + the value (faster songs: 28 = 128 BPM). A scale CC set to 21 or 22 wins. |
 | CC 23, value 64..127 / 0..63 | Bypass every Tune on Rcv / put it back in (0.1.12). Its key and scale are kept. A scale CC set to 23 wins. |
+| CC 24 / CC 25, value 1..127 | Bypass / put back in the Tunes on Rcv on input channel *value* (CC 24 = 43: Ch 43), every slot of it (0.1.13). The other Tunes are not part of that change. 0 is ignored and logged. A scale CC set to 24 or 25 wins. |
 | MIDI clock (F8, FA, FB, FC), any channel | LV1's tempo follows it: see **Tempo** below. |
 | Anything else | Ignored, including Note Off and messages on other channels. |
 
@@ -123,12 +132,18 @@ This is a fresh scan, so instances added mid-show count. For each instance:
    scale text. If any check fails, skip the instance and log "unexpected Tune layout".
 2. Receive = Lock → skip it and count it as locked.
 3. Set the key with that instance's spelling, then the scale and the bypass if the message
-   carried them. Each one that already holds is not written.
+   carried them. Each one that already holds is not written. An instance's bypass is what
+   CC 24/25 said for its channel, else what CC 23 said; a change made only of CC 24/25 skips
+   the other channels' Tunes without counting them.
 4. Read each one back and log any mismatch. A failed one does not stop the others.
 
 The result is one log line, e.g. `A Natural Minor -> set 3 (Ch 43 Vox 1, Ch 44 Vox 2, Gp 1),
 skipped 1 locked (Ch 45)`, or `Bypass on: set 2 (Ch 43 Vox 1, Ch 44 Vox 2), skipped 1 locked
 (Ch 45)`. A CC 23 that comes with a song's note is the same pass: `D, Bypass off: set 2 ...`.
+One channel: `Bypass on Ch 44: set 1 (Ch 44 Vox 2)`; none there: `Bypass on Ch 50: no Tune RT
+on Ch 50` (a warning). In one cue, a CC 23 drops the CC 24/25 that came before it, and a CC
+24/25 after it holds for its channel: CC 23 = 127 then CC 25 = 43 bypasses every Tune but
+Ch 43's (`Bypass on, Bypass off Ch 43: ...`).
 
 Tune's own Send to All is deliberately not used. Setting each instance directly lets us check
 Lock ourselves and report exactly what changed.
@@ -337,6 +352,7 @@ Ch 1-3 (slot 2):
 | Control Surfaces status (0.1.9, 2026-11-24) | LV1 lists TuneSync as "ON" in green with the iPad connected over RTP-MIDI; LV1 took every SurfaceStatus param (no refusal logged) |
 | Tile picture (0.1.10, 2026-11-24) | Setup > System Inventory > CONTROLS shows TuneSync's own picture instead of LV1's "Control WSG" one (Windows, 175 %) |
 | Bypass by CC 23 (0.1.12) | Not yet checked on a real LV1: which value of slot control 3 means bypassed, and that LV1 takes it from a surface. Wine and Mac simulators pass (Ch 43 and Ch 44 bypassed and back, the Lock Tune left alone) |
+| One channel's bypass by CC 24/25 (0.1.13) | Not yet checked on a real LV1 (same slot control as CC 23). Wine and Mac simulators pass (CC 24 = 44 bypasses Ch 44 only, CC 25 = 44 puts it back) |
 | macOS: real LV1 (0.1.10, 2026-11-24) | LV1 17.3.108 on macOS 12.7.6 (Intel), installed with install.sh: TuneSync loaded and listed; RTP-MIDI from the iPad, CC 21 = 63 -> `[ok] Tempo 63 BPM (was 120)`; no picture or status refusal logged. The first start found UDP 5004 taken (macOS's own network MIDI session), so RTP-MIDI was moved to 5007 by hand |
 
 **A Mac over the network (2026-11-23, macOS 12.7.6, Audio MIDI Setup's network session, both

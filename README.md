@@ -39,7 +39,7 @@ snapshots and no Bonjour installation.
 - **Tempo too.** LV1's system tempo, which its tempo-synced plug-ins follow, follows the
   playback rig's MIDI clock, or is set exactly by a CC: the value is the BPM.
 - **Bypass by CC.** CC 23 bypasses every Tune for a song sung without it, and puts them back
-  in for the next one.
+  in for the next one. CC 24 and CC 25 do it for one channel's Tune only.
 - **Respects Lock.** Instances switched to *Lock* on Tune's own Receive button are never touched.
 - **Keeps the spelling.** A Tune showing E♭ stays a flat key; C♯ stays a sharp key.
 - **Local or network MIDI.** Any MIDI input on the LV1 computer, opened by name and reopened
@@ -120,6 +120,7 @@ Send these on the configured MIDI channel (16 by default) at the top of each son
 | CC 21, value 40–127 | LV1's tempo = the value in BPM, for example 56 = 56 BPM |
 | CC 22, value 0–127 | LV1's tempo = 100 + the value, for faster songs: 28 = 128 BPM |
 | CC 23, value 64–127 / 0–63 | Bypass every Tune RT / put them back in (keys and scales are kept) |
+| CC 24 / CC 25, value 1–127 | Bypass / put back in the Tune RT on that channel only: CC 24 = 43 bypasses Ch 43's |
 
 | Value | Scale | Value | Scale |
 |---|---|---|---|
@@ -139,6 +140,12 @@ the settings window, which also offers **Apply now** for checking the setup at s
 **Bypass.** For a song sung without Tune, send CC 23 = 127 in its start cue, and CC 23 = 0 in
 the next song's to bring Tune back. Tunes on **Lock** are left alone, as for the key. The
 window marks a bypassed Tune with a **Bypass** badge.
+
+For one voice only, CC 24 bypasses the Tune on the channel whose number is the value, and
+CC 25 puts it back: CC 24 = 43 bypasses the Tune on Ch 43 and leaves the others as they are.
+Send one per channel for several (CC 24 = 43, CC 24 = 44). In the same cue, a CC 23 sent
+first and then CC 25 = 43 bypasses every Tune except Ch 43's. Channels 1–127 only; Tunes on
+groups and FX returns follow CC 23.
 
 **Tempo.** TuneSync also follows MIDI clock from the playback rig, on any channel. LV1's tempo
 (the Top Bar BPM, which LV1's tempo-synced plug-ins follow) is set once the clock has been

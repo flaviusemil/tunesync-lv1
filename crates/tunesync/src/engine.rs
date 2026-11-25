@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use crate::apply::{apply, default_ranges, discover, Mixer, TrackRange, TuneInstance};
 use crate::clock::{Clock, ClockFollower};
 use crate::log::{Level, LogRing};
-use crate::midi_map::{bpm_text, interpret, Coalescer, Intent, MsgKind, BYPASS_CC, TEMPO_CC, TEMPO_HIGH_CC};
+use crate::midi_map::{bpm_text, interpret, Coalescer, Intent, MsgKind, CH_BACK_IN_CC, TEMPO_CC};
 use crate::settings::Settings;
 use crate::tune::Spelling;
 
@@ -263,7 +263,7 @@ impl Engine {
             if st.ignored > 0 && st.ignored_in(now_ms) == 0 {
                 let ch = if st.settings.channel == 0 { "any channel".to_string() } else { format!("ch {}", st.settings.channel) };
                 ignored_line = Some(format!(
-                    "ignored {} message{} (not a Note On, CC {}, {TEMPO_CC}, {TEMPO_HIGH_CC} or {BYPASS_CC} on {ch}), last: {}",
+                    "ignored {} message{} (not a Note On, CC {} or {TEMPO_CC}-{CH_BACK_IN_CC} on {ch}), last: {}",
                     st.ignored,
                     if st.ignored == 1 { "" } else { "s" },
                     st.settings.scale_cc,

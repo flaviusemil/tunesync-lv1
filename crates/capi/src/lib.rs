@@ -301,7 +301,7 @@ pub unsafe extern "C" fn ts_apply_now(rt: *mut TsRuntime, pitch_class: c_int, sc
             s if (0..NUM_SCALES as c_int).contains(&s) => Some(s as u8),
             _ => return TS_ERR_ARG,
         };
-        let i = Intent { pitch_class: pc, scale: sc, bypass: None };
+        let i = Intent { pitch_class: pc, scale: sc, ..Default::default() };
         if i.is_empty() {
             return TS_ERR_ARG;
         }

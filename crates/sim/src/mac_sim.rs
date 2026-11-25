@@ -445,6 +445,19 @@ fn checks() -> i32 {
             bypass(0, 42, 0) == 0.0 && bypass(0, 43, 2) == 0.0
         });
         c.check(back, "RTP: CC 23 = 0 puts both in again");
+        // CC 24 / 25: only the Tune on Ch 44, then back in.
+        rig.send(&[&[0xBF, 24, 44]]);
+        let one = wait_for(3000, || {
+            rig.poll(5);
+            bypass(0, 43, 2) == 1.0
+        });
+        c.check(one && bypass(0, 42, 0) == 0.0, "RTP: CC 24 = 44 bypasses only Ch 44");
+        rig.send(&[&[0xBF, 25, 44]]);
+        let back = wait_for(3000, || {
+            rig.poll(5);
+            bypass(0, 43, 2) == 0.0
+        });
+        c.check(back, "RTP: CC 25 = 44 puts Ch 44 in again");
 
         // CoreMIDI: the virtual source, by name.
         let log_has = |s: &str| std::fs::read_to_string(dir.join("tunesync.log")).unwrap_or_default().matches(s).count();
