@@ -22,7 +22,7 @@ use tunesync::apply::{Mixer, ParamRead};
 use tunesync::log::Level;
 use tunesync::midi_map::Intent;
 use tunesync::settings::{from_ini, is_ipv4, to_ini};
-use tunesync::tune::NUM_SCALES;
+use tunesync::tune::{CID_VALUE, NUM_SCALES, SLOT_INFO};
 use tunesync_host::sys::data_dir;
 use tunesync_host::{Runtime, RuntimeConfig};
 
@@ -30,7 +30,8 @@ pub mod json;
 
 /// Bumped on any incompatible change to this header. A host checks
 /// `ts_abi_version() == TS_ABI_VERSION` before `ts_start`.
-pub const TS_ABI_VERSION: u32 = 1;
+/// 2 (0.1.12): `TsSetFn` takes `channel` and `cid`, like `TsGetFn`.
+pub const TS_ABI_VERSION: u32 = 2;
 
 /// `ts_start` flag: do not open the MIDI input named in the settings (`midi_port`); the
 /// host feeds MIDI with `ts_feed_midi`.
@@ -51,21 +52,23 @@ pub const TS_ERR_IN_CALLBACK: c_int = -2;
 pub const TS_ERR_PANIC: c_int = -3;
 
 /// Reads a plug-in control. LV1's terms: section 4 (plug-ins), sectionIndex = `slot` (the
-/// insert slot, 0..7), channel = `channel` (the parameter index, or -1 for the slot's
-/// identity: `cid` 0 = plug-in name, 1 = four-letter code), controlId = `cid` (11 =
-/// value). `track_type`: 0 = Ch, 1 = Gp, 2 = Fx. Write the value to `*value` and LV1's
-/// display text, NUL-terminated, into `text[0..text_cap)`. Return 0 when the control
-/// answered (LV1's own GetMixerControl result works as is), anything else when not.
+/// insert slot, 0..7), channel = `channel` (the parameter index, or -1 for the slot
+/// itself: `cid` 0 = plug-in name, 1 = four-letter code, 3 = Bypass), controlId = `cid`
+/// (11 = a parameter's value). `track_type`: 0 = Ch, 1 = Gp, 2 = Fx. Write the value to
+/// `*value` and LV1's display text, NUL-terminated, into `text[0..text_cap)`. Return 0 when
+/// the control answered (LV1's own GetMixerControl result works as is), anything else when
+/// not.
 pub type TsGetFn =
     Option<unsafe extern "C" fn(ctx: *mut c_void, track_type: u32, track_index: u32, slot: u32, channel: i32, cid: i32, value: *mut f64, text: *mut c_char, text_cap: usize) -> c_int>;
 
-/// Sets a plug-in parameter's value (controlId 11) the way a surface knob does: Touch,
-/// Control(value), Release. LV1's SetMixerControl is asynchronous, and TuneSync reads every
+/// Sets a plug-in control the way a surface knob does: Touch, Control(value), Release.
+/// Addressed as in `TsGetFn`; TuneSync sets a parameter's value (`channel` = the parameter
+/// index, `cid` 11: key, scale) and the slot's Bypass (`channel` -1, `cid` 3: 1 = bypassed,
+/// 0 = back in; CC 23). LV1's SetMixerControl is asynchronous, and TuneSync reads every
 /// change back right after: wait (bounded, ~400 ms) until a read shows the new value
 /// before the Release, as TuneSync's own LV1 driver does. Return 0 when LV1 accepted it.
-/// A Tune's bypass (CC 23) is a control of the slot, not a parameter, and this vtable has
-/// no call for it yet: under the C API a bypass is logged as "bypass not accepted".
-pub type TsSetFn = Option<unsafe extern "C" fn(ctx: *mut c_void, track_type: u32, track_index: u32, slot: u32, param: i32, value: f64) -> c_int>;
+pub type TsSetFn =
+    Option<unsafe extern "C" fn(ctx: *mut c_void, track_type: u32, track_index: u32, slot: u32, channel: i32, cid: i32, value: f64) -> c_int>;
 
 /// The track's user name, NUL-terminated into `out[0..cap)`; returns its length in bytes
 /// without the NUL (0 = no name). TuneSync drops LV1's default names ("Channel 43").
@@ -117,6 +120,11 @@ fn text_of(buf: &[u8]) -> String {
 }
 
 impl CMixer {
+    fn set_control(&self, tt: u32, ti: u32, slot: u32, channel: i32, cid: i32, value: f64) -> bool {
+        let (Some(f), ctx) = (self.set, self.ctx) else { return false };
+        self.call(false, || unsafe { f(ctx, tt, ti, slot, channel, cid, value) } == 0)
+    }
+
     fn call<T>(&self, closed: T, f: impl FnOnce() -> T) -> T {
         let open = self.gate.lock().unwrap_or_else(|e| e.into_inner());
         if !*open {
@@ -146,8 +154,11 @@ impl Mixer for CMixer {
     }
 
     fn set(&mut self, tt: u32, ti: u32, slot: u32, param: i32, value: f64) -> bool {
-        let (Some(f), ctx) = (self.set, self.ctx) else { return false };
-        self.call(false, || unsafe { f(ctx, tt, ti, slot, param, value) } == 0)
+        self.set_control(tt, ti, slot, param, CID_VALUE, value)
+    }
+
+    fn set_slot(&mut self, tt: u32, ti: u32, slot: u32, cid: i32, value: f64) -> bool {
+        self.set_control(tt, ti, slot, SLOT_INFO, cid, value)
     }
 
     fn track_name(&mut self, tt: u32, ti: u32) -> String {

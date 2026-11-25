@@ -585,16 +585,15 @@ LV1 DLL runs: the worker, TuneSync's own MIDI input by name, RTP-MIDI with DNS-S
 
 **The mixer** is a vtable the host fills, `TsMixer`: `ctx` plus
 - `get(ctx, track_type, track_index, slot, channel, cid, double *value, char *text, size_t cap)`,
-- `set(ctx, track_type, track_index, slot, param, double value)`,
+- `set(ctx, track_type, track_index, slot, channel, cid, double value)`,
 - `track_name(ctx, track_type, track_index, char *out, size_t cap) -> length`.
 
 `get`/`set` return 0 when LV1 answered, so LV1's own result passes straight through. `set`
-does what `crates/control/src/mixer.rs` does: Touch, Control, wait (bounded) until a read
-shows the value, Release, because TuneSync reads every change back.
-
-A Tune's bypass (CC 23) is a control of the slot (channel -1, control 3), which `set` can't
-address, so under the C API a bypass is logged as "bypass not accepted". Bypass needs a new
-vtable call (a `set_slot`) and a Headlink that fills it; until then, nothing else changes.
+is addressed like `get`, so one call covers both things TuneSync writes: a parameter's
+value (channel = the parameter, control 11: key, scale) and the slot's Bypass (channel -1,
+control 3: CC 23). It does what `crates/control/src/mixer.rs` does: Touch, Control, wait
+(bounded) until a read shows the value, Release, because TuneSync reads every change back.
+ABI 2 (0.1.12) widened `set` from `(slot, param, value)` to this, before any host used it.
 
 **Threads.** The vtable is called only from the runtime's worker thread, one call at a
 time; never from a thread that calls `ts_*`, never from the host's own threads. Each call
@@ -625,8 +624,9 @@ clang-cl/lld-link program linked this way ran under Wine (start, log, stop; 2026
 it: a fake LV1 vtable with the two Tunes of `crates/host/tests/runtime.rs`; a cue through
 `ts_feed_midi` sets the Rcv one and skips the locked one; Apply now; settings replaced,
 saved and applied; log by generation; `ts_stop` refused from a callback; no mixer call after
-`ts_stop`, every call on one thread that is not the caller's; then engine-only mode. The
-header is also compiled as C++17.
+`ts_stop`, every call on one thread that is not the caller's; then engine-only mode, with
+CC 23 bypassing the Rcv Tune through `set` (channel -1, control 3) and back. The fake takes
+only those two kinds of write. The header is also compiled as C++17.
 
 ## Open (Flavius)
 - One-page or KISS settings window (`docs/settings-kiss.html`).

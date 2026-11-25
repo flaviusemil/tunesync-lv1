@@ -18,15 +18,16 @@
 #include "tunesync.h"
 
 /* Waves Tune RT as LV1 shows it (crates/tunesync/src/tune.rs). */
-enum { PARAM_SCALE = 39, PARAM_KEY = 40, PARAM_RECEIVE = 42, SLOT_INFO = -1, CID_SLOT_CODE = 1 };
+enum { PARAM_SCALE = 39, PARAM_KEY = 40, PARAM_RECEIVE = 42, SLOT_INFO = -1, CID_SLOT_CODE = 1, CID_SLOT_BYPASS = 3, CID_VALUE = 11 };
 static const char *KEYS[17] = {"C", "C#", "Db", "D", "D#", "Eb", "E", "F", "F#", "Gb", "G", "G#", "Ab", "A", "A#", "Bb", "B"};
 static const char *SCALES[11] = {"User Scale",    "Chromatic",     "Major",          "Natural Minor", "Harmonic Minor", "Melodic Minor (Asc)",
                                  "Melodic Minor (Asc+Dec)", "Major Justonic", "Minor Justonic", "Dorian", "Mixolydian"};
 
-/* Tune RT on Ch 43 (A Natural Minor, Rcv) and Ch 45 (Eb Major, Lock), insert slot 1. */
+/* Tune RT on Ch 43 (A Natural Minor, Rcv) and Ch 45 (Eb Major, Lock), insert slot 1;
+ * neither bypassed. */
 typedef struct {
     uint32_t ti;
-    double key, scale, receive;
+    double key, scale, receive, bypass;
 } Tune;
 
 typedef struct {
@@ -79,7 +80,10 @@ static int fake_get(void *ctx, uint32_t tt, uint32_t ti, uint32_t slot, int32_t 
     Tune *t = find(l, tt, ti, slot);
     *value = 0;
     snprintf(text, cap, "%s", "");
-    if (t && channel == SLOT_INFO) {
+    if (t && channel == SLOT_INFO && cid == CID_SLOT_BYPASS) {
+        *value = t->bypass;
+        snprintf(text, cap, "%s", t->bypass == 1 ? "On" : "Off");
+    } else if (t && channel == SLOT_INFO) {
         snprintf(text, cap, "%s", cid == CID_SLOT_CODE ? "LVLM" : "Tune RT");
     } else if (t && channel == PARAM_KEY) {
         *value = t->key;
@@ -95,17 +99,21 @@ static int fake_get(void *ctx, uint32_t tt, uint32_t ti, uint32_t slot, int32_t 
     return 0; /* LV1 answers for an empty slot too, with no text */
 }
 
-static int fake_set(void *ctx, uint32_t tt, uint32_t ti, uint32_t slot, int32_t param, double value) {
+/* Only what TuneSync may set: a parameter's value (cid 11) or the slot's Bypass. */
+static int fake_set(void *ctx, uint32_t tt, uint32_t ti, uint32_t slot, int32_t channel, int32_t cid, double value) {
     Lv1 *l = ctx;
     int rc = 1;
     pthread_mutex_lock(&l->mu);
     called(l);
     Tune *t = find(l, tt, ti, slot);
-    if (t && param == PARAM_KEY) {
+    if (t && channel == PARAM_KEY && cid == CID_VALUE) {
         t->key = value;
         rc = 0;
-    } else if (t && param == PARAM_SCALE) {
+    } else if (t && channel == PARAM_SCALE && cid == CID_VALUE) {
         t->scale = value;
+        rc = 0;
+    } else if (t && channel == SLOT_INFO && cid == CID_SLOT_BYPASS && (value == 0 || value == 1)) {
+        t->bypass = value;
         rc = 0;
     }
     pthread_mutex_unlock(&l->mu);
@@ -132,6 +140,13 @@ static double key_of(Lv1 *l, int i) {
 static double scale_of(Lv1 *l, int i) {
     pthread_mutex_lock(&l->mu);
     double v = l->tunes[i].scale;
+    pthread_mutex_unlock(&l->mu);
+    return v;
+}
+
+static double bypass_of(Lv1 *l, int i) {
+    pthread_mutex_lock(&l->mu);
+    double v = l->tunes[i].bypass;
     pthread_mutex_unlock(&l->mu);
     return v;
 }
@@ -218,7 +233,7 @@ int main(int argc, char **argv) {
     const char *dir = argv[1];
     alarm(60); /* a hang is a failure too */
 
-    Lv1 lv1 = {.tunes = {{42, 13, 3, 1}, {44, 5, 2, 0}}, .stop_rc = 1};
+    Lv1 lv1 = {.tunes = {{42, 13, 3, 1, 0}, {44, 5, 2, 0, 0}}, .stop_rc = 1};
     pthread_mutex_init(&lv1.mu, NULL);
     TsMixer mixer = {.ctx = &lv1, .get = fake_get, .set = fake_set, .track_name = fake_track_name};
 
@@ -248,6 +263,7 @@ int main(int argc, char **argv) {
     CHECK(tunes && strstr(tunes, "\"label\":\"Ch 43\",\"name\":\"Vox 1\",\"where\":\"Ch 43 Vox 1\",\"key\":13,\"key_name\":\"A\""), "%s", S(tunes));
     CHECK(tunes && strstr(tunes, "\"label\":\"Ch 45\",\"name\":\"\""), "LV1's default name left out: %s", S(tunes));
     CHECK(tunes && strstr(tunes, "\"scale_name\":\"Major\",\"receive\":false"), "Ch 45 is on Lock: %s", S(tunes));
+    CHECK(tunes && strstr(tunes, "\"bypassed\":false") && !strstr(tunes, "\"bypassed\":true"), "neither bypassed: %s", S(tunes));
     ts_string_free(tunes);
     char *st = ts_status_json(rt);
     CHECK(st && strstr(st, "\"last\":null") && strstr(st, "\"midi\":{\"ports\":") && strstr(st, "\"rtp\":{\"enabled\":false"), "%s", S(st));
@@ -329,6 +345,22 @@ int main(int argc, char **argv) {
     const uint8_t note_c[] = {0x9F, 60, 100};
     CHECK(ts_feed_midi(rt, "Headlink MIDI", note_c, sizeof note_c) == TS_OK, "feed C");
     CHECK_SOON(2000, key_of(&lv1, 0) == 0, "-> C (key %g)", key_of(&lv1, 0));
+
+    /* Bypass by CC 23 through the vtable's set (channel -1, cid 3): the locked Tune stays in. */
+    const uint8_t bypass_on[] = {0xBF, 23, 127}, bypass_off[] = {0xB0, 23, 0};
+    CHECK(ts_feed_midi(rt, "Headlink MIDI", bypass_on, sizeof bypass_on) == TS_OK, "feed CC 23 = 127");
+    CHECK_SOON(2000, bypass_of(&lv1, 0) == 1, "Ch 43 bypassed (%g)", bypass_of(&lv1, 0));
+    CHECK(bypass_of(&lv1, 1) == 0 && key_of(&lv1, 0) == 0, "the locked Tune stays in, the key stays C");
+    CHECK_SOON(1000, status_num(rt, "bypassed") == 1, "status: 1 bypassed");
+    CHECK(has(ts_tunes_json(rt), "\"where\":\"Ch 43 Vox 1\",\"key\":0,\"key_name\":\"C\",\"scale\":9,\"scale_name\":\"Dorian\",\"receive\":true,\"bypassed\":true"),
+          "the Tunes list shows it");
+    CHECK(ts_feed_midi(rt, "Headlink MIDI", bypass_off, sizeof bypass_off) == TS_OK, "feed CC 23 = 0");
+    CHECK_SOON(2000, bypass_of(&lv1, 0) == 0, "Ch 43 back in (%g)", bypass_of(&lv1, 0));
+    CHECK_SOON(1000, status_num(rt, "bypassed") == 0, "status: none bypassed");
+    log = ts_log_json(rt, 0);
+    CHECK(log && strstr(log, "Bypass on: set 1 (Ch 43 Vox 1), skipped 1 locked (Ch 45)") && strstr(log, "Bypass off: set 1"), "%s", S(log));
+    CHECK(log && !strstr(log, "not accepted") && !strstr(log, "bypass reads"), "no bypass failed: %s", S(log));
+    ts_string_free(log);
     CHECK(ts_rtp_connect(rt, "192.0.2.41", 5004, "Playback Mac") == TS_OK, "remember a peer without RTP");
     CHECK(ts_rtp_connect(rt, "not-an-ip", 5004, NULL) == TS_ERR_ARG, "bad ip");
     CHECK(has(ts_settings_get(rt), "rtp_peer=192.0.2.41:5004 Playback Mac"), "peer saved");
