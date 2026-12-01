@@ -645,6 +645,47 @@ fn session_to_session() {
     assert!(until(1000, || { b.poll(1); b.peers().is_empty() }), "a's goodbye reaches b");
 }
 
+/// rtpMIDI on the same Windows PC (Flavius' workstation, 2026-12-01): its service held UDP
+/// 5004 and 5005 on 0.0.0.0 and [::], a plain bind of 5004 still succeeded, so the session
+/// never moved up a pair, and the answers to its invitations went to rtpMIDI ("waiting - no
+/// answer"). Ports are claimed exclusively, so a port held that way counts as taken, and one
+/// the session holds can't be taken from it.
+#[cfg(windows)]
+#[test]
+fn a_port_rtpmidi_holds_counts_as_taken() {
+    use socket2::{Domain, Protocol, Socket, Type};
+    // Bound the way a sharing service binds: SO_REUSEADDR.
+    let shared = |a: SocketAddr| -> std::io::Result<Socket> {
+        let s = Socket::new(if a.is_ipv4() { Domain::IPV4 } else { Domain::IPV6 }, Type::DGRAM, Some(Protocol::UDP))?;
+        if a.is_ipv6() {
+            s.set_only_v6(true)?;
+        }
+        s.set_reuse_address(true)?;
+        s.bind(&a.into())?;
+        Ok(s)
+    };
+    let v4 = |p: u16| SocketAddr::from((Ipv4Addr::UNSPECIFIED, p));
+    let v6 = |p: u16| SocketAddr::from((Ipv6Addr::UNSPECIFIED, p));
+    for p in next_ports() {
+        // rtpMIDI's layout: control on both stacks, data on IPv4
+        let (Ok(_c4), Ok(_c6), Ok(_d4)) = (shared(v4(p)), shared(v6(p)), shared(v4(p + 1))) else { continue };
+        let s = Session::new();
+        let moved = s.open_from(SessionConfig { port: p, ..Default::default() }, 8).unwrap();
+        assert!(moved > p, "{p} is held by another session (SO_REUSEADDR): the session must move up, not share it");
+        assert!(shared(v4(moved)).is_err() && shared(v4(moved + 1)).is_err(), "{moved}/{} are the session's alone", moved + 1);
+        s.close();
+        // A port another program holds on one address only (a plain bind) counts as taken too.
+        let q = next_ports().find(|q| UdpSocket::bind((Ipv4Addr::LOCALHOST, *q + 1)).is_ok()).unwrap();
+        let _one = UdpSocket::bind((Ipv4Addr::LOCALHOST, q)).unwrap();
+        let t = Session::new();
+        let moved = t.open_from(SessionConfig { port: q, ..Default::default() }, 8).unwrap();
+        assert!(moved > q, "{q} is held on 127.0.0.1: the session must move up");
+        t.close();
+        return;
+    }
+    panic!("no free port pair");
+}
+
 /// A Mac that connects by the Bonjour name gets the host's IPv6 link-local address as well
 /// as its IPv4 one and uses IPv6 (seen with a Windows LV1 host and macOS 12: every "Connect" from Audio
 /// MIDI Setup timed out while the session listened on IPv4 only). Over ::1 here: invited,

@@ -47,6 +47,7 @@ name = "rtpmidi"
 version = "0.1.15"
 dependencies = [
  "socket2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

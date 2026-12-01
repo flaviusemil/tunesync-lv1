@@ -335,6 +335,16 @@ The window is about 480 px wide. From top to bottom:
     `5006 (and 5007) · 5004 was taken`, and its "add it by hand" lines name 5006. The setting
     stays 5004, so the next start tries 5004 again. Any other error, or all 8 pairs taken,
     leaves RTP-MIDI closed with the reason shown, as before.
+  - **Claimed exclusively on Windows** (0.1.16). rtpMIDI's service on the same PC holds
+    0.0.0.0:5004, [::]:5004 and 0.0.0.0:5005 in a way Windows lets a plain bind share
+    (SO_REUSEADDR, or a specific address next to our wildcard one). Up to 0.1.15 TuneSync's
+    bind of 5004 then succeeded, it never moved up, and the answers to its invitations went
+    to rtpMIDI ("waiting - no answer"; Flavius' workstation, 2026-12-01, fixed by hand by
+    setting 5006). Both sockets now set SO_EXCLUSIVEADDRUSE before they bind, so such a port
+    fails with WSAEADDRINUSE and the session moves up a pair by itself, and nothing can take
+    a port from the session later. `a_port_rtpmidi_holds_counts_as_taken` (Windows only)
+    holds a pair the way rtpMIDI does and checks both; it passes on the workstation, as do
+    the other session tests there. Wine accepts the option (the simulator is unchanged).
   - If the Windows API misbehaves on a host, there are two other routes: preprobe's own mDNS
     code (`discover.*`, which browses with legacy-unicast queries) and a small responder of
     our own. Not tested yet on the LV1 hosts.

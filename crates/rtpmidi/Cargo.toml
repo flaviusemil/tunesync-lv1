@@ -10,3 +10,7 @@ repository.workspace = true
 [dependencies]
 # Dual-stack UDP sockets (IPV6_V6ONLY off before bind; std cannot do that).
 socket2 = "0.5"
+
+[target.'cfg(windows)'.dependencies]
+# SO_EXCLUSIVEADDRUSE (socket2 has no setter for it); the same windows-sys socket2 uses.
+windows-sys = { version = "0.52", features = ["Win32_Networking_WinSock"] }

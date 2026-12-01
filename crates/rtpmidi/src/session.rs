@@ -239,8 +239,43 @@ fn bind_dual(port: u16) -> std::io::Result<UdpSocket> {
     use socket2::{Domain, Protocol, Socket, Type};
     let s = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP))?;
     s.set_only_v6(false)?;
+    exclusive(&s)?;
     s.bind(&SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)).into())?;
     Ok(s.into())
+}
+
+/// A UDP socket on 0.0.0.0:port, for a system without IPv6.
+fn bind_v4(port: u16) -> std::io::Result<UdpSocket> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    let s = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+    exclusive(&s)?;
+    s.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)).into())?;
+    Ok(s.into())
+}
+
+/// Windows lets a socket bind a port another one holds with SO_REUSEADDR (rtpMIDI's service
+/// does), and a wildcard bind next to a specific one; the datagrams then reach only one of
+/// them (Flavius' workstation, 2026-12-01: the answers to TuneSync's invitations went to
+/// rtpMIDI). Asked for exclusively, such a port fails to bind (WSAEADDRINUSE), so the session
+/// moves up a pair, and nothing can take the port from the session later. Elsewhere a second
+/// bind of a port in use fails anyway.
+#[cfg(windows)]
+fn exclusive(s: &socket2::Socket) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{setsockopt, SOL_SOCKET, SO_REUSEADDR};
+    // SO_EXCLUSIVEADDRUSE is a macro in winsock2.h: ((int)(~SO_REUSEADDR))
+    let on: i32 = 1;
+    let r = unsafe { setsockopt(s.as_raw_socket() as usize, SOL_SOCKET, !SO_REUSEADDR, (&on as *const i32).cast(), 4) };
+    if r == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(windows))]
+fn exclusive(_: &socket2::Socket) -> std::io::Result<()> {
+    Ok(())
 }
 
 /// Control on `port`, data on `port + 1`: dual stack when the system has IPv6, else IPv4
@@ -250,8 +285,7 @@ fn bind_pair(port: u16) -> std::io::Result<(UdpSocket, UdpSocket, bool)> {
     if let (Ok(c), Ok(d)) = (bind_dual(port), bind_dual(port + 1)) {
         return Ok((c, d, true));
     }
-    let bind4 = |p: u16| UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, p));
-    Ok((bind4(port)?, bind4(port + 1)?, false))
+    Ok((bind_v4(port)?, bind_v4(port + 1)?, false))
 }
 
 /// How a peer's address is kept: "192.0.2.42" (also for an IPv4 peer that reached a
