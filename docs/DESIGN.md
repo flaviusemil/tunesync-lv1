@@ -74,9 +74,9 @@ An empty slot returns empty text.
 (0 and 1 answer with the name and the code as text, as the spike found.) TuneSync reads
 control 3's value at every scan and writes it the way it writes a parameter (Touch,
 Control(1 or 0), Release), then reads it back. A slot that doesn't answer a whole 0 or 1 is
-never written. That 1 means bypassed is read from the control's name and waits for the rig
-(see "Proven on the rig"); a wrong guess shows as `bypass reads ...` in the log, not as a
-silent change. LV1's "Disable" (4) takes a plug-in out of the chain and can change the rack's
+never written. That 1 means bypassed was read from the control's name, and LV1 16.5 took it
+from TuneSync and read it back (see "Proven on the rig", 2026-12-01); a wrong value would
+show as `bypass reads ...` in the log, not as a silent change. LV1's "Disable" (4) takes a plug-in out of the chain and can change the rack's
 latency; TuneSync never uses it.
 
 **Tune RT parameters LV1 exposes** (43 of the plug-in's 90, in LV1's own order):
@@ -424,11 +424,11 @@ Ch 1-3 (slot 2):
 | Surface re-created | loading another session destroyed and re-created the surface: stop + start in 32 ms, UDP 5004 re-bound |
 | Control Surfaces status (0.1.9, 2026-11-24) | LV1 lists TuneSync as "ON" in green with the iPad connected over RTP-MIDI; LV1 took every SurfaceStatus param (no refusal logged) |
 | Tile picture (0.1.10, 2026-11-24) | Setup > System Inventory > CONTROLS shows TuneSync's own picture instead of LV1's "Control WSG" one (Windows, 175 %) |
-| Bypass by CC 23 (0.1.12) | Not yet checked on a real LV1: which value of slot control 3 means bypassed, and that LV1 takes it from a surface. Wine and Mac simulators pass (Ch 43 and Ch 44 bypassed and back, the Lock Tune left alone) |
+| Bypass by CC 23 (0.1.12; proven with 0.1.18, 2026-12-01) | Flavius' workstation, LV1 16.5, a show with Tune RT on Ch 4 and Ch 5 (slot 4), cues from `rtpsend` on Linux over RTP-MIDI: CC 23 = 127 -> `[ok] Bypass on: set 2 (Ch 4 (slot 4), Ch 5 (slot 4))`, CC 23 = 0 three seconds later -> `[ok] Bypass off: set 2`, each read back from LV1 (slot control 3: 1 = bypassed, 0 = in). Wine and Mac simulators pass too |
 | No more 10 s waits (0.1.17, 2026-12-01) | Flavius' workstation, LV1 16.5.189.293: TuneSync logs "LV1's mixer started: answered" and "LV1 loaded a show: answered", and LV1's log has no "WaitForProcessingSurfaceData() / WaitForMixerStartWasAppliedBySurfaceDrivers() finished with timeout" from then on (every start and show load that day had them before) |
 | Settings follow the show file (0.1.18, 2026-12-01) | Same workstation: the first start found a show without TuneSync settings (kept, sent into it); channel 5 saved in show A and 9 in show B, then loading each brought its own back ("LV1 loaded a show: its TuneSync settings apply"), ending on 9 with B. Flavius: "It works" |
 | rtpMIDI on the same PC (0.1.16, 2026-12-01) | Flavius' workstation, LV1 16.5.189.293, rtpMIDI's service on UDP 5004/5005: `UDP 5004 is taken (another RTP-MIDI session?), so session "TuneSync" is open on UDP 5006/5007 instead`, then rtpMIDI's session (remembered peer) connected 100 ms later. 0.1.14 on the same PC had opened on 5004 beside rtpMIDI and waited for an answer that never came |
-| One channel's bypass by CC 24/25 (0.1.13) | Not yet checked on a real LV1 (same slot control as CC 23). Wine and Mac simulators pass (CC 24 = 44 bypasses Ch 44 only, CC 25 = 44 puts it back) |
+| One channel's bypass by CC 24/25 (0.1.13; proven with 0.1.18, 2026-12-01) | Same show: CC 24 = 4 -> `[ok] Bypass on Ch 4: set 1 (Ch 4 (slot 4))` (Ch 5 left alone), CC 25 = 4 -> `[ok] Bypass off Ch 4: set 1`. Wine and Mac simulators pass too |
 | macOS: real LV1 (0.1.10, 2026-11-24) | LV1 17.3.108 on macOS 12.7.6 (Intel), installed with install.sh: TuneSync loaded and listed; RTP-MIDI from the iPad, CC 21 = 63 -> `[ok] Tempo 63 BPM (was 120)`; no picture or status refusal logged. The first start found UDP 5004 taken (macOS's own network MIDI session), so RTP-MIDI was moved to 5007 by hand |
 
 **A Mac over the network (2026-11-23, macOS 12.7.6, Audio MIDI Setup's network session, both
