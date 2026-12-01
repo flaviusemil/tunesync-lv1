@@ -595,6 +595,19 @@ clang-cl, lld-link and Microsoft's CRT/SDK fetched by xwin, `tools/docker/xwin.D
 installer write the `<SurfaceDriver>` preferences entry while LV1 is closed. The DLL is signed
 the same way as Headlink's, or Smart App Control blocks it.
 
+**The entry's slot.** `<AssignIndex>` is the surface's slot in System Inventory → CONTROLS,
+0-based: MyRemote in slot 1 has 0, and adding TuneSync to slot 2 in LV1's GUI wrote 1 (LV1
+16.5, Flavius' workstation, 2026-12-01). LV1's own GUI driver has 4294967295, which LV1 saves
+back as 2147483647: no slot, right for a surface nobody should see. Up to 0.1.14 the
+installer copied that value, so LV1 ran TuneSync in no slot. Its tile showed nowhere, its
+settings button with it, and TuneSync was greyed out in the empty slots' lists, so it could
+not be added by hand either. `lv1-prefs.ps1 -Add` (and `lv1-prefs.sh --add`) now take the
+lowest slot no other surface holds, and give an existing TuneSync entry with no slot one
+("gave TuneSync slot 2 …"), so installing again repairs an earlier install. An entry with a
+slot, or one LV1 wrote itself, is left alone. `tools/rig/test-lv1-prefs.ps1` checks the
+Windows script on a scratch file in Windows PowerShell (run on Flavius' workstation:
+14/14); `tools/mac/test-installer.sh` checks the Mac one.
+
 ## C API (Headlink)
 
 `crates/capi` puts the whole `tunesync-host` runtime behind a C interface, so a C++ host

@@ -53,6 +53,31 @@ check "LV1's own entry is recognised" '[ "$out" = "TuneSync is already in LV1 pr
 sh "$P" --remove --prefs "$F" >/dev/null
 check "and removed (one-line entry)" 'cmp -s "$T/orig" "$F"'
 
+# TuneSync's slot in System Inventory > CONTROLS: AssignIndex is the 0-based slot, and
+# LV1's own GUI driver's 4294967295 means "none" (running, but in no slot and greyed out in
+# the slots' lists: LV1 16.5, 2026-12-01).
+ours_slot() { awk '/<SurfaceDriver>/{b=""} {b=b $0} /<\/SurfaceDriver>/{ if (b ~ /TuneSync_Control/ && match(b, /<AssignIndex>[0-9]+<\/AssignIndex>/)) print substr(b, RSTART+13, RLENGTH-27) }' "$F"; }
+# One entry per line, as LV1 writes them one element per line: awk -v turns each \n into one.
+with() { awk -v add="$1" '/<\/SurfaceDrivers>/ { printf "%s", add } { print }' "$T/orig" > "$F"; rm -f "$F.before-tunesync"; }
+drv() { printf '        <SurfaceDriver><RelativePathFromApp>Modules/%s</RelativePathFromApp><AssignIndex>%s</AssignIndex><IsActive>true</IsActive><ControllerType>%s</ControllerType></SurfaceDriver>\\n' "$1" "$2" "$3"; }
+cp "$T/orig" "$F"; sh "$P" --add --prefs "$F" >/dev/null
+check "slot: the first one (0) next to LV1's own slotless entry" '[ "$(ours_slot)" = 0 ]'
+with "$(drv MixerController_MyMon_Control.bundle 0 MyRemote)"; sh "$P" --add --prefs "$F" >/dev/null
+check "slot: the next free one (1) after MyRemote's 0" '[ "$(ours_slot)" = 1 ]'
+with "$(drv MixerController_MyMon_Control.bundle 0 MyRemote)$(drv WingNative_Control.bundle 2 WingNative)"; sh "$P" --add --prefs "$F" >/dev/null
+check "slot: a gap is used (1 between 0 and 2)" '[ "$(ours_slot)" = 1 ]'
+with "$(drv MixerController_MyMon_Control.bundle 0 MyRemote)$(drv WingNative_Control.bundle 1 WingNative)"; sh "$P" --add --prefs "$F" >/dev/null
+check "slot: every surface counts (2 after 0 and 1)" '[ "$(ours_slot)" = 2 ]'
+with "$(drv MixerController_MyMon_Control.bundle 0 MyRemote)$(drv TuneSync_Control.bundle 4294967295 TuneSync)"
+out=$(sh "$P" --add --prefs "$F")
+check "repair: an entry with no slot (0.1.14's) gets slot 1" '[ "$(ours_slot)" = 1 ] && [[ $out == "gave TuneSync slot 2"* ]] && [ "$(grep -c TuneSync_Control "$F")" = 1 ]'
+check "repair: backup first" '[ -f "$F.before-tunesync" ] && grep -q "<AssignIndex>4294967295</AssignIndex><IsActive>true</IsActive><ControllerType>TuneSync" "$F.before-tunesync"'
+with "$(drv TuneSync_Control.bundle 2147483647 TuneSync)"; sh "$P" --add --prefs "$F" >/dev/null
+check "repair: 2147483647 (how LV1 saves 4294967295 again) is no slot either" '[ "$(ours_slot)" = 0 ]'
+with "$(drv MixerController_MyMon_Control.bundle 0 MyRemote)$(drv TuneSync_Control.bundle 3 TuneSync)"; cp "$F" "$T/slotted"
+out=$(sh "$P" --add --prefs "$F")
+check "an entry with a slot is left alone" '[ "$out" = "TuneSync is already in LV1 preferences" ] && cmp -s "$T/slotted" "$F"'
+
 # refusals
 printf '<Mixer><SurfaceDrivers/></Mixer>\n' > "$F"
 set +e; sh "$P" --add --prefs "$F" >/dev/null; rc=$?; set -e
