@@ -344,6 +344,11 @@ The window is about 480 px wide. From top to bottom:
     keypad open. Builder's calls: IPv4 only, no name field (the peer names itself), and the
     router between the VLANs has to pass UDP on both ports, both ways.
   - Typing the host IP and port on the Mac still works as a fallback.
+  - **Known gap (not fixed):** a remembered peer whose address and port turn out to be this
+    PC's own and TuneSync's own (another session's port on the same PC, which TuneSync took
+    because that session wasn't running) makes TuneSync invite itself: "accepting - invited
+    our control port" every few seconds, never connected. Remove that peer with ✕ (seen
+    2026-12-01). A fix would recognise our own SSRC in an incoming invitation.
   - **IPv6 as well as IPv4.** The host's DNS-SD records carry its IPv6 link-local address
     next to the IPv4 one (Windows publishes both for its host name, and so does macOS), and
     macOS's network MIDI connects to a Directory entry over IPv6. So both UDP sockets are

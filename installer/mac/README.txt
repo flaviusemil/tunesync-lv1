@@ -22,7 +22,12 @@ MIDI in
   driver, or the Mac's own network session (Audio MIDI Setup > MIDI Studio > Network,
   "Network Session 1"). TuneSync's own RTP-MIDI session (off by default) also works; when
   the Mac's network session already holds UDP 5004, TuneSync moves up to the next free pair
-  (5006, 5008, ...) by itself, and its RTP-MIDI sheet shows the port it got.
+  (5006, 5008, ...) by itself, and its RTP-MIDI sheet shows the port it got. A Mac or iPad
+  on another VLAN, which discovery can't reach: RTP-MIDI > Add by address.
+
+Settings
+  Kept in /Library/Application Support/TuneSync, and in each LV1 show as well: loading a
+  show brings back the TuneSync settings saved with it. Save the show to keep them in it.
 
 The bundle is universal (Intel and Apple silicon) and ad-hoc signed, not notarized.
 Not affiliated with or endorsed by Waves.

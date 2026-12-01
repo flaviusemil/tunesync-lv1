@@ -54,6 +54,8 @@ snapshots and no Bonjour installation.
   Measured on a show system during cues: LV1's UI thread stayed at a median of 1.7 ms.
 - **Touch-first settings.** One page with large targets, built for the touchscreens LV1 hosts
   often use.
+- **Settings follow the show.** TuneSync's settings are saved in the LV1 show file, as LV1's
+  own MIDI surfaces' are, and come back when the show loads.
 
 ## How it works
 
@@ -72,8 +74,8 @@ over the Tunes.
 ## Requirements
 
 - Windows 10 or 11, 64-bit, or macOS 11 or later (Intel or Apple silicon)
-- Waves eMotion LV1 (tested with 17.3.108 on Windows 11 and macOS 12; the control-surface
-  interface is the same in 16.5)
+- Waves eMotion LV1 (tested with 17.3.108 on Windows 11 and macOS 12, and with 16.5.189.293
+  on Windows 11)
 - Waves Tune Real-Time in the session
 - For network MIDI from a Mac: the Mac's network session (Audio MIDI Setup)
 
@@ -233,6 +235,12 @@ picture in LV1's surface list, and a Mac, an iPad and an iPhone joining over a r
 both directions. The macOS version has been tested in LV1 17.3.108 on macOS 12 (Intel): loading,
 RTP-MIDI from an iPad and tempo by CC; its Apple silicon half is built but not yet tried on
 hardware. Still to be verified: the stereo Tune instance.
+
+Since then, on LV1 16.5.189.293 (Windows 11): the bypass by CC 23 and by CC 24/25 for one
+channel, adding a peer by its IP address, sharing the PC with rtpMIDI (TuneSync moves to the
+next free port pair by itself), and settings saved in and restored from show files. LV1 no
+longer waits about 10 s for TuneSync at each show load and at its start (up to 0.1.16 it
+did).
 
 The library is also available as a C API ([`crates/capi`](crates/capi)) for embedding in other
 hosts.
