@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use lv1_surface::abi::{ctl, param, section, MixerControl, MixerParamSurfaceStatus, ParamHeader};
+use lv1_surface::abi::{ctl, param, section, MixerCommand, MixerControl, MixerParamSurfaceStatus, ParamHeader};
 
 const KEYS: [&str; 17] = ["C", "C#", "Db", "D", "D#", "Eb", "E", "F", "F#", "Gb", "G", "G#", "Ab", "A", "A#", "Bb", "B"];
 const SCALES: [&str; 11] = [
@@ -47,6 +47,8 @@ static GETS: AtomicU64 = AtomicU64::new(0);
 static SETS: AtomicU64 = AtomicU64::new(0);
 static TOUCHES: AtomicU64 = AtomicU64::new(0);
 static RELEASES: AtomicU64 = AtomicU64::new(0);
+/// The commands drivers sent: (command, controller).
+static COMMANDS: Mutex<Vec<(u32, u64)>> = Mutex::new(Vec::new());
 /// The last SurfaceStatus a driver sent: (surface type, status, colour, picture).
 static STATUS: Mutex<(String, String, u32, String)> = Mutex::new((String::new(), String::new(), 0, String::new()));
 
@@ -56,6 +58,7 @@ fn model() -> std::sync::MutexGuard<'static, BTreeMap<Key, BTreeMap<u32, f64>>> 
 
 #[no_mangle]
 pub extern "C" fn fakecore_reset() {
+    COMMANDS.lock().unwrap_or_else(|e| e.into_inner()).clear();
     let mut m = model();
     m.clear();
     for (k, key, scale, rcv) in [((0, 42, 0), 13.0, 3.0, 1.0), ((0, 43, 2), 5.0, 2.0, 1.0), ((0, 44, 0), 8.0, 2.0, 0.0)] {
@@ -208,7 +211,26 @@ pub unsafe extern "C" fn fakecore_status(ty: *mut u8, status: *mut u8, picture: 
 pub extern "C" fn GetMixerParamWrapper(_: *mut c_void, _: *mut c_void) -> i32 {
     0
 }
+/// Takes a command as MixerCoreSG 17.3 reads a surface's reply: the command at +0x20 and
+/// the surface's controller at +0x449. Shorter than its 0x451 bytes: refused.
 #[no_mangle]
-pub extern "C" fn SendMixerCommandWrapper(_: *mut c_void, _: *mut c_void) -> i32 {
+pub unsafe extern "C" fn SendMixerCommandWrapper(_: *mut c_void, c: *mut c_void) -> i32 {
+    let Some(cmd) = (c as *const MixerCommand).as_ref() else { return -1 };
+    if { cmd.size } < 0x451 {
+        return -1;
+    }
+    COMMANDS.lock().unwrap_or_else(|e| e.into_inner()).push((cmd.command, cmd.controller));
     0
+}
+
+/// The commands sent so far as (command, controller) pairs, up to `max` of them into `out`
+/// (2 x u64 each); returns how many there are.
+#[no_mangle]
+pub unsafe extern "C" fn fakecore_commands(out: *mut u64, max: usize) -> usize {
+    let c = COMMANDS.lock().unwrap_or_else(|e| e.into_inner());
+    for (i, (cmd, ctrl)) in c.iter().take(max).enumerate() {
+        *out.add(2 * i) = u64::from(*cmd);
+        *out.add(2 * i + 1) = *ctrl;
+    }
+    c.len()
 }

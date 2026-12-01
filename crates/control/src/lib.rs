@@ -8,6 +8,8 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use lv1_surface::driver::Answer;
+use lv1_surface::host::Fault;
 use lv1_surface::{export_surface_driver, DriverInfo, Lv1, SurfaceDriver};
 use tunesync_host::filelog::early_line;
 use tunesync_host::sys::data_dir;
@@ -165,6 +167,19 @@ impl SurfaceDriver for TuneSync {
         // LV1 writes its preferences only when it closes cleanly, so the settings live in
         // settings.ini; the preset is a version marker.
         b"TS01\0\0\0\0"
+    }
+
+    fn answered(&self, what: Answer, rc: Result<i32, Fault>) {
+        let what = match what {
+            Answer::ShowLoaded => "LV1 loaded a show",
+            Answer::MixerStarted => "LV1's mixer started",
+        };
+        // LV1 waits up to 10 s for every surface's answer to these two.
+        match rc {
+            Ok(0) => self.rt.log().add(Level::Info, format!("{what}: answered, so LV1 need not wait for TuneSync")),
+            Ok(r) => self.rt.log().add(Level::Warn, format!("{what}: LV1 refused TuneSync's answer ({r}), so it waits 10 s for TuneSync")),
+            Err(f) => self.rt.log().add(Level::Warn, format!("{what}: TuneSync's answer failed (0x{:08X}), so LV1 waits 10 s for it", f.0)),
+        }
     }
 }
 

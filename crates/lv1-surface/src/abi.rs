@@ -184,6 +184,85 @@ pub mod param {
     /// [`MixerParamSurfaceStatus`](super::MixerParamSurfaceStatus). Mackie sends it every
     /// 2 s: "ON" when its MIDI device is connected, "N/A" otherwise.
     pub const SURFACE_STATUS: u32 = 7031;
+    /// `WSMixerParamSurfacesData`: the surfaces' per-show data (the show file's
+    /// `surface_data` rows). At every show load LV1 broadcasts it to every surface with
+    /// [`PARAM_ON_SESSION_LOAD`](super::PARAM_ON_SESSION_LOAD) set, then waits up to 10 s
+    /// for each one's [`SURFACE_DATA_PROCESSED`](super::command::SURFACE_DATA_PROCESSED).
+    pub const SURFACES_DATA: u32 = 7040;
+}
+
+/// A param's flags (+0x08): LV1 is loading a show (`LoadParamSurfaceData` sets it).
+pub const PARAM_ON_SESSION_LOAD: u32 = 0x4;
+
+/// What a [`MixerCommand`]'s +0x20 names (MixerCoreSG 17.3.50; LV1 16.5's MIDI_Control.dll
+/// sends the same two).
+pub mod command {
+    /// "This surface has the show's surface data": MixerCoreSG's
+    /// `SetMixerCommandSurfaceData` takes the controller off the list
+    /// `WaitForProcessingSurfaceData` waits on (10 s, then "finished with timeout").
+    pub const SURFACE_DATA_PROCESSED: u32 = 4034;
+    /// The answer to [`MIXER_START`](super::message::MIXER_START):
+    /// `HandleMixerConfigStartWasAppliedBySurfaceDriverCommand`, which
+    /// `WaitForMixerStartWasAppliedBySurfaceDrivers` waits on (10 s).
+    pub const MIXER_START_APPLIED: u32 = 4059;
+}
+
+/// What a message `WMSD_MixerMessageSent` delivers has at +0x20.
+pub mod message {
+    /// The mixer started: answer with [`MIXER_START_APPLIED`](super::command::MIXER_START_APPLIED).
+    pub const MIXER_START: u32 = 36;
+}
+
+/// A mixer command a surface sends LV1 (SendMixerCommand), 0x451 bytes, laid out as LV1
+/// 16.5's MIDI_Control.dll builds both of its replies (MixerCoreSG 17.3 reads +0x20 and
+/// +0x449 of them).
+#[repr(C, packed)]
+#[derive(Clone, Copy)]
+pub struct MixerCommand {
+    /// 0x451
+    pub size: u32,
+    /// 3
+    pub kind: u64,
+    pub f0c: [u8; 0x14],
+    /// +0x20 [`command`]
+    pub command: u32,
+    pub f24: [u8; 0x10],
+    /// +0x34 1
+    pub f34: u32,
+    /// +0x38 0x100
+    pub f38: u16,
+    /// +0x3A -1
+    pub f3a: u32,
+    /// +0x3E 0x100
+    pub f3e: u16,
+    /// +0x40 -1
+    pub f40: u32,
+    pub f44: u32,
+    pub f48: [u8; 0x401],
+    /// +0x449 the surface: the controller `WMSD_CreateControllerForType` returned
+    pub controller: u64,
+}
+const _: () = assert!(std::mem::size_of::<MixerCommand>() == 0x451);
+
+impl MixerCommand {
+    /// A surface's reply `command` (see [`command`]) for the surface `controller`.
+    pub fn reply(command: u32, controller: *mut c_void) -> Self {
+        MixerCommand {
+            size: 0x451,
+            kind: 3,
+            f0c: [0; 0x14],
+            command,
+            f24: [0; 0x10],
+            f34: 1,
+            f38: 0x100,
+            f3a: u32::MAX,
+            f3e: 0x100,
+            f40: u32::MAX,
+            f44: 0,
+            f48: [0; 0x401],
+            controller: controller as u64,
+        }
+    }
 }
 
 /// `wvMixerNS::WSMixerParam`, the 0x35-byte header every mixer param starts with, as
@@ -389,6 +468,28 @@ mod tests {
         assert_eq!(({ p.f44d }, { p.color }), (u32::MAX, 0xFF00));
         assert_eq!(MixerParamSurfaceStatus::new("TuneSync", "a status far too long", 0, "").status.text().len(), 15, "truncated, NUL kept");
         assert_eq!(MixerParamSurfaceStatus::new("TuneSync", "ON", 0, r"C:\M\tunesync-surface.png").extra.text(), r"C:\M\tunesync-surface.png");
+    }
+
+    /// LV1 16.5's MIDI_Control.dll builds both replies on its stack exactly so (its
+    /// handlers for message 36 and for a 7040 param with flag 0x4), then sends them.
+    #[test]
+    fn a_reply_is_what_lv1s_midi_surface_builds() {
+        let ctrl = 0x1122_3344_5566_7788usize as *mut std::ffi::c_void;
+        let c = MixerCommand::reply(command::SURFACE_DATA_PROCESSED, ctrl);
+        assert_eq!(std::mem::size_of::<MixerCommand>(), 0x451);
+        // SAFETY: reading the bytes of a plain packed struct.
+        let b: &[u8] = unsafe { std::slice::from_raw_parts(&c as *const MixerCommand as *const u8, 0x451) };
+        assert_eq!(&b[0..0x0C], &[0x51, 0x04, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0]);
+        assert!(b[0x0C..0x20].iter().all(|&x| x == 0));
+        assert_eq!(&b[0x20..0x24], &[0xC2, 0x0F, 0, 0], "4034");
+        assert!(b[0x24..0x34].iter().all(|&x| x == 0));
+        assert_eq!(&b[0x34..0x48], &[1, 0, 0, 0, 0, 1, 0xFF, 0xFF, 0xFF, 0xFF, 0, 1, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0]);
+        assert!(b[0x48..0x449].iter().all(|&x| x == 0));
+        assert_eq!(&b[0x449..0x451], &0x1122_3344_5566_7788u64.to_le_bytes(), "the controller LV1 knows the surface by");
+        let s = MixerCommand::reply(command::MIXER_START_APPLIED, ctrl);
+        // SAFETY: as above.
+        let b: &[u8] = unsafe { std::slice::from_raw_parts(&s as *const MixerCommand as *const u8, 0x451) };
+        assert_eq!(&b[0x20..0x24], &[0xDB, 0x0F, 0, 0], "4059");
     }
 
     #[test]

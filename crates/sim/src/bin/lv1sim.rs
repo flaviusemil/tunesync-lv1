@@ -124,7 +124,7 @@ mod win {
     use std::time::{Duration, Instant};
 
     use super::shot;
-    use lv1_surface::abi::{ControllerInfo, CoreCallbacks, HostFn, CALLBACK_EXPORTS};
+    use lv1_surface::abi::{ControllerInfo, CoreCallbacks, HostFn, ParamHeader, CALLBACK_EXPORTS};
     use rtpmidi::session::{PeerState, Session, SessionConfig};
 
     #[link(name = "kernel32")]
@@ -255,6 +255,42 @@ mod win {
             let pic = status_and_picture().1;
             c.check(pic.ends_with("\\tunesync-surface.png") && std::path::Path::new(&pic).is_file(), &format!("the tile picture is sent: {pic}"));
 
+            // LV1 waits up to 10 s for every surface at its mixer start (message 36) and at each
+            // show load (the surface data, 7040 with flag 0x4): both answered with the
+            // controller LV1 knows TuneSync by. A surface's own 7040 and another param loaded
+            // with the show get nothing.
+            let commands: unsafe extern "C" fn(*mut u64, usize) -> usize = sym(core_dll, "fakecore_commands");
+            let sent = || {
+                let mut v = [0u64; 32];
+                let n = commands(v.as_mut_ptr(), 16).min(16);
+                (0..n).map(|i| (v[2 * i] as u32, v[2 * i + 1])).collect::<Vec<_>>()
+            };
+            type Bcast = unsafe extern "C" fn(*mut c_void, *const c_void) -> i32;
+            let param_changed: Bcast = sym(drv, "WMSD_MixerParamWasChanged");
+            let message_sent: Bcast = sym(drv, "WMSD_MixerMessageSent");
+            let bcast = |type_: u32, flags: u32| {
+                let mut b = [0u8; 0x80];
+                let h: [u8; 0x35] = std::mem::transmute(ParamHeader::new(type_));
+                b[..0x35].copy_from_slice(&h);
+                b[8..12].copy_from_slice(&flags.to_le_bytes());
+                b
+            };
+            let mut msg = [0u8; 0x80];
+            msg[0x20..0x24].copy_from_slice(&36u32.to_le_bytes());
+            let t1 = Instant::now();
+            message_sent(ctrl, msg.as_ptr() as *const c_void);
+            for (t, fl) in [(7040, 4), (7040, 0), (7034, 4)] {
+                param_changed(ctrl, bcast(t, fl).as_ptr() as *const c_void);
+            }
+            let me = ctrl as u64;
+            let both = wait_for(2000, || {
+                let s = sent();
+                s.contains(&(4059, me)) && s.contains(&(4034, me))
+            });
+            c.check(both, &format!("LV1's mixer start and show load answered in {} ms: {:?}", t1.elapsed().as_millis(), sent()));
+            wait_for(300, || false);
+            c.check(sent().len() == 2, "nothing else answered");
+
             // A playback rig joins the session and sends the cue.
             let rig = Session::new();
             rig.open(SessionConfig { name: "lv1sim rig".into(), port: PORT + 100, ..Default::default() }).unwrap();
@@ -361,6 +397,7 @@ mod win {
         println!("---- tunesync.log\n{log}----");
         c.check(log.contains("D Harmonic Minor: set 2") && log.contains("skipped 1 locked"), "the change is in the log");
         c.check(log.contains("Bypass on: set 2") && log.contains("Bypass off: set 2"), "the bypass is in the log");
+        c.check(log.contains("LV1 loaded a show: answered") && log.contains("LV1's mixer start"), "the answers are in the log");
         c.check(log.contains("Bypass on Ch 44: set 1 (Ch 44 (slot 3))") && log.contains("Bypass off Ch 44: set 1"), "one channel's bypass is in the log");
         println!("lv1sim: {} passed, {} failed", c.0, c.1);
         if c.1 == 0 {

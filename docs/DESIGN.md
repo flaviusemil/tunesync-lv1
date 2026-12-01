@@ -183,6 +183,30 @@ Proven on the rig 2026-11-23 (0.1.6 test build, whose CC 21 was then 60 + value)
 68` -> `[ok] Tempo 128 BPM (was 127)`, read back 28 ms after the CC. TuneSync only logs the tempo it sets: LV1's tempo
 when TuneSync loads is its default 120, because the session's tempo loads later.
 
+**Answering what LV1 waits for** (0.1.17). LV1 waits for every surface it created, twice:
+- At every show load (the one at startup too) it broadcasts the show's surface data, mixer
+  param 7040 `WSMixerParamSurfacesData` with flag 0x4 at +0x08, through
+  `WMSD_MixerParamWasChanged`, then waits up to 10 s (`WaitForProcessingSurfaceData`) for
+  each surface to send command **4034**. Until then it holds back part of the show it is
+  loading.
+- At its mixer start it sends message 36 (at +0x20) through `WMSD_MixerMessageSent` and
+  waits up to 10 s (`WaitForMixerStartWasAppliedBySurfaceDrivers`) for command **4059**.
+
+TuneSync answered neither up to 0.1.16, so LV1 logged "WaitForProcessingSurfaceData()
+finished with timeout" at every show load (Flavius' workstation, LV1 16.5, 2026-12-01: 7
+that day; the Mac's LV1 17.3 log has the same from TuneSync's first launch there) and the
+mixer-start timeout once. `lv1-surface` now answers both, for any driver and even when the
+driver stays passive (LV1 waits for every surface it created), from a thread of its own a
+few milliseconds later: LV1 sets up what it waits on before it broadcasts. The command is
+0x451 bytes, laid out as LV1 16.5's own MIDI_Control.dll builds both replies: 0x451 at +0,
+3 at +4, the command at +0x20, 1 at +0x34, 0x100 / -1 / 0x100 / -1 at +0x38..+0x43, and the
+surface's controller (what `WMSD_CreateControllerForType` returned) at +0x449; MixerCoreSG
+17.3 reads +0x20 and +0x449. TuneSync logs each answer ("LV1 loaded a show: answered, so
+LV1 need not wait for TuneSync"). Read from LV1 17.3's Mac MixerCoreSG and MIDI_Control
+symbols and checked against LV1 16.5's Windows MIDI_Control.dll; both simulators broadcast
+the two and check the replies (and that a surface's own 7040, or another param loaded with
+the show, gets none).
+
 **Status in Setup > Control Surfaces.** LV1 lists each surface with a status beside it, and
 the driver sets it: LV1 does not ask. Mackie sends a SurfaceStatus mixer param (**7031**, a
 `WSMixerParamSurfaceStatus`) every 2 s: "ON" in green (0xFF00) when its MIDI device is connected,

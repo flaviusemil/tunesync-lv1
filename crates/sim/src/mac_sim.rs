@@ -22,7 +22,7 @@ use std::ffi::{c_char, c_void, CString};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use lv1_surface::abi::{ControllerInfo, CoreCallbacks, HostFn, CALLBACK_EXPORTS};
+use lv1_surface::abi::{ControllerInfo, CoreCallbacks, HostFn, ParamHeader, CALLBACK_EXPORTS};
 use rtpmidi::session::{PeerState, Session, SessionConfig};
 
 type Id = *mut c_void;
@@ -397,6 +397,42 @@ fn checks() -> i32 {
         wait_for(2000, || !status_and_picture().0 .0.is_empty());
         let pic = status_and_picture().1;
         c.check(pic.ends_with("/Contents/Resources/tunesync-surface.png") && std::path::Path::new(&pic).is_file(), &format!("the tile picture is sent: {pic}"));
+
+        // LV1 waits up to 10 s for every surface at its mixer start (message 36) and at each
+        // show load (the surface data, 7040 with flag 0x4): both answered with the
+        // controller LV1 knows TuneSync by. A surface's own 7040 and another param loaded
+        // with the show get nothing.
+        let commands: unsafe extern "C" fn(*mut u64, usize) -> usize = std::mem::transmute(csym("fakecore_commands"));
+        let sent = || {
+            let mut v = [0u64; 32];
+            let n = commands(v.as_mut_ptr(), 16).min(16);
+            (0..n).map(|i| (v[2 * i] as u32, v[2 * i + 1])).collect::<Vec<_>>()
+        };
+        type Bcast = unsafe extern "C" fn(*mut c_void, *const c_void) -> i32;
+        let param_changed: Bcast = std::mem::transmute(f("WMSD_MixerParamWasChanged"));
+        let message_sent: Bcast = std::mem::transmute(f("WMSD_MixerMessageSent"));
+        let bcast = |type_: u32, flags: u32| {
+            let mut b = [0u8; 0x80];
+            let h: [u8; 0x35] = std::mem::transmute(ParamHeader::new(type_));
+            b[..0x35].copy_from_slice(&h);
+            b[8..12].copy_from_slice(&flags.to_le_bytes());
+            b
+        };
+        let mut msg = [0u8; 0x80];
+        msg[0x20..0x24].copy_from_slice(&36u32.to_le_bytes());
+        let t1 = Instant::now();
+        message_sent(ctrl, msg.as_ptr() as *const c_void);
+        for (t, fl) in [(7040, 4), (7040, 0), (7034, 4)] {
+            param_changed(ctrl, bcast(t, fl).as_ptr() as *const c_void);
+        }
+        let me = ctrl as u64;
+        let both = wait_for(2000, || {
+            let s = sent();
+            s.contains(&(4059, me)) && s.contains(&(4034, me))
+        });
+        c.check(both, &format!("LV1's mixer start and show load answered in {} ms: {:?}", t1.elapsed().as_millis(), sent()));
+        wait_for(300, || false);
+        c.check(sent().len() == 2, "nothing else answered");
 
         // RTP-MIDI: a playback rig joins and sends the cue.
         let rig = Session::new();

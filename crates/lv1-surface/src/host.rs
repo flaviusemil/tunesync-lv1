@@ -14,7 +14,7 @@
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
-use crate::abi::{CoreCallbacks, HostFn, MixerControl, MixerParamDouble, MixerParamSurfaceStatus, CALLBACK_EXPORTS};
+use crate::abi::{CoreCallbacks, HostFn, MixerCommand, MixerControl, MixerParamDouble, MixerParamSurfaceStatus, CALLBACK_EXPORTS};
 use crate::os;
 
 /// A call into LV1 faulted (the exception code on Windows).
@@ -100,6 +100,12 @@ impl Lv1 {
     pub fn set_surface_status(&self, surface_type: &str, status: &str, color: u32, picture: &str) -> Result<i32, Fault> {
         let mut p = MixerParamSurfaceStatus::new(surface_type, status, color, picture);
         self.call(self.cb.set_mixer_param, &mut *p as *mut MixerParamSurfaceStatus as *mut c_void)
+    }
+
+    /// SendMixerCommand. Ok(LV1's return code).
+    pub fn send_command(&self, c: &MixerCommand) -> Result<i32, Fault> {
+        let mut copy = Box::new(*c); // 0x451 bytes, and never our caller's memory
+        self.call(self.cb.send_mixer_command, &mut *copy as *mut MixerCommand as *mut c_void)
     }
 
     /// The first fault's code, if a call ever faulted.
