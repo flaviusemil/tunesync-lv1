@@ -309,6 +309,16 @@ The window is about 480 px wide. From top to bottom:
     log line is written once ("waiting - no answer from its control port; will keep inviting
     it"), and nothing more until it connects or the reason changes. Before 0.1.5 it added two
     lines every 17 s, all night, pushing the cues out of the window's log and the 1 MB file.
+  - **By address** (0.1.14, Flavius 2026-12-01: "One thing that's missing is connecting over
+    IP. Self discovery is great but it doesn't work over vlans"): DNS-SD is multicast and
+    stays inside its subnet, so an iPad or Mac on another VLAN is never listed. The sheet's
+    "Add by address (another VLAN)" row opens a keypad with "." and ":" keys; Connect invites
+    the typed IPv4 address (port 5004 unless ":port" is added, 1-65534) exactly like a found
+    one: remembered in `rtp_peer`, re-invited while away, listed under Connected by its
+    address until it answers with its name. Keys that can't lead to an address are not taken
+    (one dot after each part, three in all, then one colon); a half-typed address keeps the
+    keypad open. Builder's calls: IPv4 only, no name field (the peer names itself), and the
+    router between the VLANs has to pass UDP on both ports, both ways.
   - Typing the host IP and port on the Mac still works as a fallback.
   - **IPv6 as well as IPv4.** The host's DNS-SD records carry its IPv6 link-local address
     next to the IPv4 one (Windows publishes both for its host name, and so does macOS), and

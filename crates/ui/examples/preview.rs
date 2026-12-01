@@ -63,6 +63,7 @@ fn main() {
         ("sheet-key", Sheet::Key),
         ("sheet-tempo", Sheet::Tempo),
         ("sheet-cc", Sheet::Number(NumberField::ScaleCc, "2".into())),
+        ("sheet-peer", Sheet::Number(NumberField::Peer, "192.0.2.42".into())),
         ("sheet-log", Sheet::Log),
     ] {
         v.sheet = Some(sheet);

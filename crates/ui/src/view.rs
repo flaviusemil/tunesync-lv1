@@ -8,6 +8,7 @@
 //! with [`Command`]s for the shell to carry out.
 use tunesync::log::Level;
 use tunesync::midi_map::{Intent, TEMPO_CC, TEMPO_HIGH_CC};
+use tunesync::settings::is_ipv4;
 use tunesync::tune::{pitch_class_name, scale_name, Spelling, NUM_SCALES};
 
 use crate::draw::theme::*;
@@ -58,6 +59,9 @@ pub enum Command {
 pub enum NumberField {
     ScaleCc,
     RtpPort,
+    /// An RTP-MIDI peer's IPv4 address, and ":port" when it is not 5004: for an iPad or Mac
+    /// on another VLAN, which discovery can't see.
+    Peer,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -97,6 +101,11 @@ pub enum Hit {
     Connect(String, u16, String),
     Channel(u8),
     Digit(u8),
+    /// The address keypad's "." and ":".
+    Dot,
+    Colon,
+    /// The RTP sheet's "Add by address".
+    AddPeer,
     Backspace,
     PickKey(Option<u8>),
     PickScale(Option<u8>),
@@ -325,11 +334,14 @@ impl View {
             Hit::Scrim => self.close_sheet(),
             Hit::Done => {
                 if let Some(Sheet::Number(field, buf)) = &self.sheet {
-                    if let Some(c) = number_command(*field, buf) {
-                        out.push(c);
+                    let c = number_command(*field, buf);
+                    // not an address yet: keep what was typed
+                    if *field == NumberField::Peer && c.is_none() {
+                        return out;
                     }
-                    // the port keypad came from the RTP sheet: go back there
-                    if *field == NumberField::RtpPort {
+                    out.extend(c);
+                    // the port and address keypads came from the RTP sheet: go back there
+                    if matches!(field, NumberField::RtpPort | NumberField::Peer) {
                         self.open(Sheet::Rtp);
                         return out;
                     }
@@ -344,6 +356,7 @@ impl View {
             }
             Hit::RtpSwitch => out.push(Command::SetRtpEnabled(!s.rtp_enabled)),
             Hit::RtpPortField => self.open(Sheet::Number(NumberField::RtpPort, String::new())),
+            Hit::AddPeer => self.open(Sheet::Number(NumberField::Peer, String::new())),
             Hit::Forget(ip, port) => out.push(Command::Forget { ip: ip.clone(), port: *port }),
             Hit::Connect(ip, port, name) => out.push(Command::Connect { ip: ip.clone(), port: *port, name: name.clone() }),
             Hit::Channel(c) => {
@@ -353,9 +366,21 @@ impl View {
                 self.close_sheet();
             }
             Hit::Digit(d) => {
-                if let Some(Sheet::Number(_, buf)) = &mut self.sheet {
-                    if buf.len() < 5 {
+                if let Some(Sheet::Number(field, buf)) = &mut self.sheet {
+                    // "255.255.255.255:65534" is 21
+                    if buf.len() < if *field == NumberField::Peer { 21 } else { 5 } {
                         buf.push(char::from(b'0' + d));
+                    }
+                }
+            }
+            Hit::Dot | Hit::Colon => {
+                if let Some(Sheet::Number(NumberField::Peer, buf)) = &mut self.sheet {
+                    // after a digit only: a dot between the address's four parts, then one colon
+                    let after_digit = buf.ends_with(|c: char| c.is_ascii_digit());
+                    let dots = buf.matches('.').count();
+                    let ok = if *h == Hit::Dot { dots < 3 && !buf.contains(':') } else { dots == 3 && !buf.contains(':') };
+                    if after_digit && ok {
+                        buf.push(if *h == Hit::Dot { '.' } else { ':' });
                     }
                 }
             }
@@ -380,8 +405,19 @@ impl View {
     }
 }
 
-/// The keypad's value, when it is in range.
+/// The port a peer typed without one is invited on: RTP-MIDI's usual control port.
+pub const PEER_PORT: u16 = 5004;
+
+/// The keypad's value, when it is in range: for an address, "a.b.c.d" or "a.b.c.d:port"
+/// (port 1..65534: its data port is the next one up).
 pub fn number_command(field: NumberField, buf: &str) -> Option<Command> {
+    if field == NumberField::Peer {
+        let (ip, port) = match buf.split_once(':') {
+            Some((ip, p)) => (ip, p.parse::<u16>().ok().filter(|p| (1..=65534).contains(p))?),
+            None => (buf, PEER_PORT),
+        };
+        return is_ipv4(ip).then(|| Command::Connect { ip: ip.to_string(), port, name: String::new() });
+    }
     let n: u32 = buf.parse().ok()?;
     match field {
         NumberField::ScaleCc if n <= 119 => Some(Command::SetScaleCc(n as u8)),
@@ -782,6 +818,13 @@ fn draw_sheet(b: &mut B, m: &Model, v: &View, sheet: &Sheet, w: f32, h: f32) {
                 rows.button_in(br, Rect::new(cw - 112.0, y, 112.0, OPT_H), "Connect", h, true);
                 y += OPT_H + ROW_GAP;
             }
+            // an iPad or Mac on another VLAN: discovery can't see it, its address can
+            let ar = Rect::new(0.0, y, cw, 44.0);
+            rows.bx(ar, 8.0, if rows.is_pressed(&Hit::AddPeer) { PRESSED } else { PANEL }, Some(LINE));
+            rows.text(Rect::new(12.0, y, cw - 48.0, 44.0), "Add by address (another VLAN)", 14.0, 400, FG, Align::Left);
+            rows.text(Rect::new(cw - 24.0, y, 16.0, 44.0), "›", 18.0, 400, DIM, Align::Center);
+            rows.hit(ar, Hit::AddPeer);
+            y += 44.0 + ROW_GAP + 6.0;
             // one line per address: a PC on the SoundGrid network and WiFi has two
             let mut lines = vec![
                 format!("Macs list \"{}\" by themselves in Audio MIDI Setup →", s.rtp_name),
@@ -816,11 +859,14 @@ fn draw_sheet(b: &mut B, m: &Model, v: &View, sheet: &Sheet, w: f32, h: f32) {
             let (t, cur, hint) = match field {
                 NumberField::ScaleCc => ("Scale CC", s.scale_cc.to_string(), "0 to 119. The value of this CC picks Tune's scale (the Scale picker lists them)."),
                 NumberField::RtpPort => ("UDP port", s.rtp_port.to_string(), "1024 to 65534. The next port up is used too."),
+                NumberField::Peer => ("Connect by address", "192.0.2.42".to_string(), "Port 5004 unless you add :port. Remembered and re-invited."),
             };
+            let peer = *field == NumberField::Peer;
             title = t.into();
-            done = "Set";
+            done = if peer { "Connect" } else { "Set" };
             let shown = if buf.is_empty() { cur } else { buf.clone() };
-            let valid = buf.is_empty() || number_command(*field, buf).is_some();
+            // an address is half typed most of the time: not a mistake
+            let valid = buf.is_empty() || peer || number_command(*field, buf).is_some();
             let d = Rect::new(0.0, y, cw, 52.0);
             rows.bx(d, 8.0, PANEL, Some(if valid { LINE } else { WARN }));
             rows.text(d, &shown, 24.0, 700, if buf.is_empty() { DIM } else if valid { FG } else { WARN }, Align::Center);
@@ -836,7 +882,7 @@ fn draw_sheet(b: &mut B, m: &Model, v: &View, sheet: &Sheet, w: f32, h: f32) {
                 ("7", Hit::Digit(7)),
                 ("8", Hit::Digit(8)),
                 ("9", Hit::Digit(9)),
-                ("", Hit::SheetList),
+                if peer { (".", Hit::Dot) } else { ("", Hit::SheetList) },
                 ("0", Hit::Digit(0)),
                 ("⌫", Hit::Backspace),
             ];
@@ -848,6 +894,10 @@ fn draw_sheet(b: &mut B, m: &Model, v: &View, sheet: &Sheet, w: f32, h: f32) {
                 grid_button(&mut rows, r, k, false, h);
             }
             y += 4.0 * (OPT_H + 8.0);
+            if peer {
+                grid_button(&mut rows, Rect::new(0.0, y, cw, OPT_H), ":  port", false, Hit::Colon);
+                y += OPT_H + 8.0;
+            }
             rows.text(Rect::new(0.0, y, cw, 22.0), hint, 12.5, 400, DIM, Align::Left);
             y += 28.0;
         }

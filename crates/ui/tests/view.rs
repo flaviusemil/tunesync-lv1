@@ -45,7 +45,17 @@ fn every_target_is_big_enough() {
         }
     };
     check(&v);
-    for s in [Sheet::MidiIn, Sheet::Rtp, Sheet::Channel, Sheet::Key, Sheet::Scale, Sheet::Tempo, Sheet::Log, Sheet::Number(NumberField::ScaleCc, String::new())] {
+    for s in [
+        Sheet::MidiIn,
+        Sheet::Rtp,
+        Sheet::Channel,
+        Sheet::Key,
+        Sheet::Scale,
+        Sheet::Tempo,
+        Sheet::Log,
+        Sheet::Number(NumberField::ScaleCc, String::new()),
+        Sheet::Number(NumberField::Peer, String::new()),
+    ] {
         v.sheet = Some(s);
         check(&v);
     }
@@ -96,6 +106,54 @@ fn rtp_sheet() {
     assert_eq!(tap(&mut v, &m, &Hit::Done), vec![Command::SetRtpPort(5104)]);
     assert_eq!(v.sheet, Some(Sheet::Rtp), "back to the RTP sheet");
     assert!(v.back() && v.sheet.is_none(), "Escape closes the sheet");
+}
+
+/// Types `keys` on the open keypad: digits, '.' and ':'.
+fn typed(v: &mut View, m: &Model, keys: &str) {
+    for k in keys.chars() {
+        let h = match k {
+            '.' => Hit::Dot,
+            ':' => Hit::Colon,
+            d => Hit::Digit(d.to_digit(10).unwrap() as u8),
+        };
+        tap(v, m, &h);
+    }
+}
+
+/// An iPad or Mac on another VLAN is not found by discovery: its address typed in, then
+/// invited (and remembered) like a found one.
+#[test]
+fn connect_by_address() {
+    let m = model();
+    let mut v = View::new();
+    tap(&mut v, &m, &Hit::RtpTile);
+    tap(&mut v, &m, &Hit::AddPeer);
+    assert_eq!(v.sheet, Some(Sheet::Number(NumberField::Peer, String::new())));
+    typed(&mut v, &m, "192.0.2.42");
+    assert_eq!(tap(&mut v, &m, &Hit::Done), vec![Command::Connect { ip: "192.0.2.42".into(), port: 5004, name: String::new() }], "5004 when no port is typed");
+    assert_eq!(v.sheet, Some(Sheet::Rtp), "back to the RTP sheet, where it shows up inviting");
+
+    tap(&mut v, &m, &Hit::AddPeer);
+    typed(&mut v, &m, "192.0.2.47:5006");
+    assert_eq!(tap(&mut v, &m, &Hit::Done), vec![Command::Connect { ip: "192.0.2.47".into(), port: 5006, name: String::new() }]);
+
+    // Not an address yet: nothing is sent and what was typed stays.
+    tap(&mut v, &m, &Hit::AddPeer);
+    typed(&mut v, &m, "192.0.2");
+    assert!(tap(&mut v, &m, &Hit::Done).is_empty());
+    assert_eq!(v.sheet, Some(Sheet::Number(NumberField::Peer, "192.0.2".into())));
+    // Keys that can't lead to an address are not taken.
+    typed(&mut v, &m, "..:5.:.:7.");
+    assert_eq!(v.sheet, Some(Sheet::Number(NumberField::Peer, "192.0.2.5:7".into())), "one dot at a time, three in all, then one colon");
+
+    assert_eq!(number_command(NumberField::Peer, "300.1.1.1"), None);
+    assert_eq!(number_command(NumberField::Peer, "192.0.2.1:0"), None);
+    assert_eq!(number_command(NumberField::Peer, "192.0.2.1:65535"), None, "its data port is the next one up");
+    assert_eq!(number_command(NumberField::Peer, "192.0.2.1:65534"), Some(Command::Connect { ip: "192.0.2.1".into(), port: 65534, name: String::new() }));
+
+    v.sheet = Some(Sheet::Number(NumberField::ScaleCc, String::new()));
+    let f = layout(&m, &v, WIDTH, DEFAULT_HEIGHT);
+    assert!(!f.hits.iter().any(|(_, h)| matches!(h, Hit::Dot | Hit::Colon)), "a number keypad has no dot or colon");
 }
 
 /// A connected peer's dot breathes while the RTP sheet shows it, and MIDI from it sends

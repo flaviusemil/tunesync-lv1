@@ -46,7 +46,8 @@ snapshots and no Bonjour installation.
   when it comes back, and/or RTP-MIDI (AppleMIDI) with several rigs in one session, for
   example a main and a backup playback machine.
 - **Finds Macs by itself.** TuneSync advertises itself through Windows' built-in DNS-SD, so it
-  appears in macOS *Audio MIDI Setup → Network* without any setup on either side.
+  appears in macOS *Audio MIDI Setup → Network* without any setup on either side. An iPad or
+  Mac on another VLAN, where discovery can't reach, is added by its IP address.
 - **Verified changes.** Every change is read back from LV1 and reported in one log line, for
   example `A Natural Minor: set 2 (Ch 43 Vox 1, Ch 44 Vox 2), skipped 1 locked (Ch 45)`.
 - **Never in LV1's way.** LV1's own threads never wait on MIDI, the network or the window.
@@ -168,6 +169,12 @@ RTP-MIDI sheet under *Found on the network*. Typing the PC's address and the por
 sheet shows on the Mac works as well. The port is 5004 unless another RTP-MIDI session already
 holds it (macOS's own network session, rtpMIDI on Windows); TuneSync then moves up to the next
 free pair (5006, 5008, ...) by itself.
+
+**On another VLAN.** Discovery doesn't cross from one subnet to another, so an iPad or Mac on
+another VLAN is never listed. Tap **Add by address (another VLAN)** in the RTP-MIDI sheet, type
+its IP address (add `:port` if its session is not on 5004) and tap **Connect**. TuneSync invites
+it, keeps inviting it while it is away, and remembers it. The router between the VLANs has to
+let UDP through on the session's two ports (5004 and 5005) in both directions.
 
 <p align="center">
   <img src="docs/images/window-rtp.png" width="420" alt="The RTP-MIDI sheet">
