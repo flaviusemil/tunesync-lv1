@@ -372,6 +372,7 @@ Ch 1-3 (slot 2):
 | Control Surfaces status (0.1.9, 2026-11-24) | LV1 lists TuneSync as "ON" in green with the iPad connected over RTP-MIDI; LV1 took every SurfaceStatus param (no refusal logged) |
 | Tile picture (0.1.10, 2026-11-24) | Setup > System Inventory > CONTROLS shows TuneSync's own picture instead of LV1's "Control WSG" one (Windows, 175 %) |
 | Bypass by CC 23 (0.1.12) | Not yet checked on a real LV1: which value of slot control 3 means bypassed, and that LV1 takes it from a surface. Wine and Mac simulators pass (Ch 43 and Ch 44 bypassed and back, the Lock Tune left alone) |
+| rtpMIDI on the same PC (0.1.16, 2026-12-01) | Flavius' workstation, LV1 16.5.189.293, rtpMIDI's service on UDP 5004/5005: `UDP 5004 is taken (another RTP-MIDI session?), so session "TuneSync" is open on UDP 5006/5007 instead`, then rtpMIDI's session (remembered peer) connected 100 ms later. 0.1.14 on the same PC had opened on 5004 beside rtpMIDI and waited for an answer that never came |
 | One channel's bypass by CC 24/25 (0.1.13) | Not yet checked on a real LV1 (same slot control as CC 23). Wine and Mac simulators pass (CC 24 = 44 bypasses Ch 44 only, CC 25 = 44 puts it back) |
 | macOS: real LV1 (0.1.10, 2026-11-24) | LV1 17.3.108 on macOS 12.7.6 (Intel), installed with install.sh: TuneSync loaded and listed; RTP-MIDI from the iPad, CC 21 = 63 -> `[ok] Tempo 63 BPM (was 120)`; no picture or status refusal logged. The first start found UDP 5004 taken (macOS's own network MIDI session), so RTP-MIDI was moved to 5007 by hand |
 
