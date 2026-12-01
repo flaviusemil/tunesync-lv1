@@ -400,6 +400,79 @@ impl MixerParamSurfaceStatus {
     }
 }
 
+/// Waves' `WCStMemObj`: a block of `size` bytes at `ptr` (room for `cap`).
+#[repr(C, packed)]
+#[derive(Clone, Copy)]
+pub struct MemObj {
+    pub ptr: *mut u8,
+    pub size: u64,
+    pub cap: u64,
+}
+
+/// `wvMixerNS::WSSurfaceData`, 0x1E0 bytes: one row of the show file's `surface_data`
+/// table, keyed by (driver id, mapper id).
+#[repr(C, packed)]
+pub struct SurfaceData {
+    pub driver_id: FixedStr<0x80>,
+    /// +0x098
+    pub mapper_id: FixedStr<0x80>,
+    /// +0x130 the row's data (a BLOB in the show file)
+    pub data: MemObj,
+    /// +0x148 (LV1 stores it, never reads it)
+    pub driver_version: FixedStr<0x80>,
+}
+
+/// `wvMixerNS::WSMixerParamSurfacesData` (param 7040), 0x52 bytes.
+#[repr(C, packed)]
+pub struct MixerParamSurfacesData {
+    pub head: ParamHeader,
+    /// +0x35 1 (0 in a show load: a show from before surface data)
+    pub valid: u8,
+    /// +0x36 1 = add or replace these rows; 0 = these are all the rows (what LV1 sends at
+    /// a show load)
+    pub merge: u32,
+    /// +0x3A the rows, [`SurfaceData`] each
+    pub entries: MemObj,
+}
+
+/// One surface's row, ready for SetMixerParam: the param, its one entry and the data,
+/// each in a box of its own so the pointers between them stay put (LV1 copies them before
+/// SetMixerParam returns).
+pub struct ShowData {
+    param: Box<MixerParamSurfacesData>,
+    _entry: Box<SurfaceData>,
+    _data: Vec<u8>,
+}
+
+impl ShowData {
+    /// `driver_id`, `mapper_id` and `version` are kept to 127 bytes (LV1's own limit).
+    pub fn new(driver_id: &str, mapper_id: &str, version: &str, data: &[u8]) -> ShowData {
+        let mut data = data.to_vec();
+        let n = data.len() as u64;
+        let mut entry = Box::new(SurfaceData {
+            driver_id: FixedStr::empty(),
+            mapper_id: FixedStr::empty(),
+            data: MemObj { ptr: data.as_mut_ptr(), size: n, cap: n },
+            driver_version: FixedStr::empty(),
+        });
+        entry.driver_id.set(driver_id);
+        entry.mapper_id.set(mapper_id);
+        entry.driver_version.set(version);
+        let rows = std::mem::size_of::<SurfaceData>() as u64;
+        let p = Box::new(MixerParamSurfacesData {
+            head: ParamHeader::new(param::SURFACES_DATA),
+            valid: 1,
+            merge: 1,
+            entries: MemObj { ptr: &mut *entry as *mut SurfaceData as *mut u8, size: rows, cap: rows },
+        });
+        ShowData { param: p, _entry: entry, _data: data }
+    }
+
+    pub fn param_ptr(&mut self) -> *mut c_void {
+        &mut *self.param as *mut MixerParamSurfacesData as *mut c_void
+    }
+}
+
 /// Copies `s` into a fixed C string field, truncated, NUL-terminated.
 pub fn put_cstr(dst: &mut [u8], s: &str) {
     let b = s.as_bytes();
@@ -490,6 +563,33 @@ mod tests {
         // SAFETY: as above.
         let b: &[u8] = unsafe { std::slice::from_raw_parts(&s as *const MixerCommand as *const u8, 0x451) };
         assert_eq!(&b[0x20..0x24], &[0xDB, 0x0F, 0, 0], "4059");
+    }
+
+    /// The row a surface keeps in the show file, sent as LV1 16.5's MIDI_Control.dll builds
+    /// `WSMixerParamSurfacesData` (+0x35 valid 1, +0x36 merge 1, the entries at +0x3A).
+    #[test]
+    fn a_show_data_param_is_what_lv1s_midi_surface_builds() {
+        assert_eq!((std::mem::size_of::<MemObj>(), std::mem::size_of::<SurfaceData>(), std::mem::size_of::<MixerParamSurfacesData>()), (0x18, 0x1E0, 0x52));
+        assert_eq!((offset_of!(SurfaceData, mapper_id), offset_of!(SurfaceData, data), offset_of!(SurfaceData, driver_version)), (0x98, 0x130, 0x148));
+        assert_eq!((offset_of!(MixerParamSurfacesData, valid), offset_of!(MixerParamSurfacesData, merge), offset_of!(MixerParamSurfacesData, entries)), (0x35, 0x36, 0x3A));
+        let mut d = ShowData::new("io.github.flaviusemil.TuneSync", "TuneSync", "0.1.18", b"[tune-remote]\nchannel=5\n");
+        let p = d.param_ptr() as *const u8;
+        // SAFETY: the param is 0x52 bytes behind the pointer.
+        let b = unsafe { std::slice::from_raw_parts(p, 0x52) };
+        assert_eq!(&b[0..8], &[0, 0, 0, 0, 2, 0, 0, 0]);
+        assert_eq!(&b[0x28..0x3A], &[0x80, 0x1B, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0], "7040, valid, merge into LV1's rows");
+        // SAFETY: as above.
+        let param = unsafe { &*(p as *const MixerParamSurfacesData) };
+        let e = param.entries;
+        assert_eq!(({ e.size }, { e.cap }), (0x1E0, 0x1E0), "one entry");
+        // SAFETY: the entry the param points at, kept alive by `d`.
+        let entry = unsafe { &*(e.ptr as *const SurfaceData) };
+        assert_eq!((entry.driver_id.text(), entry.mapper_id.text(), entry.driver_version.text()), ("io.github.flaviusemil.TuneSync".into(), "TuneSync".into(), "0.1.18".into()));
+        assert_eq!(({ entry.mapper_id.cap }, { entry.driver_id.cap }), (0x7F, 0x7F));
+        let data = entry.data;
+        // SAFETY: the data block, kept alive by `d`.
+        let got = unsafe { std::slice::from_raw_parts(data.ptr, data.size as usize) };
+        assert_eq!((got, { data.cap }), (&b"[tune-remote]\nchannel=5\n"[..], data.size));
     }
 
     #[test]

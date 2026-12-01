@@ -14,7 +14,8 @@
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
-use crate::abi::{CoreCallbacks, HostFn, MixerCommand, MixerControl, MixerParamDouble, MixerParamSurfaceStatus, CALLBACK_EXPORTS};
+use crate::abi::{CoreCallbacks, HostFn, MixerCommand, MixerControl, MixerParamDouble, MixerParamSurfaceStatus, ShowData, CALLBACK_EXPORTS};
+use crate::driver::ShowDataKey;
 use crate::os;
 
 /// A call into LV1 faulted (the exception code on Windows).
@@ -100,6 +101,14 @@ impl Lv1 {
     pub fn set_surface_status(&self, surface_type: &str, status: &str, color: u32, picture: &str) -> Result<i32, Fault> {
         let mut p = MixerParamSurfaceStatus::new(surface_type, status, color, picture);
         self.call(self.cb.set_mixer_param, &mut *p as *mut MixerParamSurfaceStatus as *mut c_void)
+    }
+
+    /// SetMixerParam SurfacesData (7040, merged into LV1's rows): this surface's row in the
+    /// show file. LV1 writes it into the open show at once; the show file has it once saved.
+    /// Ok(LV1's return code; 0 = taken).
+    pub fn set_show_data(&self, key: &ShowDataKey, data: &[u8]) -> Result<i32, Fault> {
+        let mut d = ShowData::new(key.driver_id, key.mapper_id, key.version, data);
+        self.call(self.cb.set_mixer_param, d.param_ptr())
     }
 
     /// SendMixerCommand. Ok(LV1's return code).

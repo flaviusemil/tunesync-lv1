@@ -135,3 +135,50 @@ fn rtp_note_sets_every_unlocked_tune() {
     assert!(log.contains("TuneSync stopping"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Everything TuneSync is set to follows the show file (Flavius, 2026-12-01: "Everything"):
+/// each change goes to LV1 for the show, a show's own settings replace the current ones
+/// when it loads, and a show without any keeps the current ones and gets them.
+#[test]
+fn settings_follow_the_show() {
+    let dir = std::env::temp_dir().join(format!("tunesync-show-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let sent: Arc<Mutex<Vec<String>>> = Arc::default();
+    let s2 = sent.clone();
+    let cfg = RuntimeConfig {
+        show: Some(Box::new(move |ini: &str| {
+            s2.lock().unwrap().push(ini.to_string());
+            Ok(())
+        })),
+        local_midi: false,
+        rtp: false,
+        ..RuntimeConfig::new(&dir, "TuneSync test")
+    };
+    let rt = Runtime::start(cfg, Box::new(Lv1::new()));
+    let last = || sent.lock().unwrap().last().cloned().unwrap_or_default();
+    let count = || sent.lock().unwrap().len();
+
+    rt.update(|s| s.channel = 3);
+    assert!(last().contains("channel=3\n"), "a change goes to the show: {}", last());
+
+    // A show with its own settings: they apply and are saved, and are not sent back.
+    let n = count();
+    rt.show_loaded(Some("[tune-remote]\nchannel=7\nscale_cc=21\nrtp_peer=192.0.2.41:5004 Main\n"));
+    let s = rt.settings();
+    assert_eq!((s.channel, s.scale_cc, s.rtp_peers.len()), (7, 21, 1), "the show's settings, all of them");
+    let ini = std::fs::read_to_string(dir.join("settings.ini")).unwrap();
+    assert!(ini.contains("channel=7\n") && ini.contains("rtp_peer=192.0.2.41:5004 Main"), "saved: {ini}");
+    assert_eq!(count(), n, "the show already has them");
+
+    // A show without TuneSync's: the current settings stay, and go into the show.
+    rt.show_loaded(None);
+    assert_eq!(rt.settings().channel, 7);
+    assert_eq!(count(), n + 1);
+    assert!(last().contains("channel=7\n") && last().contains("scale_cc=21\n"), "{}", last());
+
+    rt.stop();
+    let log = std::fs::read_to_string(dir.join("tunesync.log")).unwrap();
+    assert!(log.contains("LV1 loaded a show: its TuneSync settings apply"), "{log}");
+    assert!(log.contains("LV1 loaded a show without TuneSync settings: the current ones stay"), "{log}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

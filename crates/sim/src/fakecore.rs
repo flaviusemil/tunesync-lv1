@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use lv1_surface::abi::{ctl, param, section, MixerCommand, MixerControl, MixerParamSurfaceStatus, ParamHeader};
+use lv1_surface::abi::{ctl, param, section, MixerCommand, MixerControl, MixerParamSurfaceStatus, MixerParamSurfacesData, ParamHeader, SurfaceData};
 
 const KEYS: [&str; 17] = ["C", "C#", "Db", "D", "D#", "Eb", "E", "F", "F#", "Gb", "G", "G#", "Ab", "A", "A#", "Bb", "B"];
 const SCALES: [&str; 11] = [
@@ -47,6 +47,10 @@ static GETS: AtomicU64 = AtomicU64::new(0);
 static SETS: AtomicU64 = AtomicU64::new(0);
 static TOUCHES: AtomicU64 = AtomicU64::new(0);
 static RELEASES: AtomicU64 = AtomicU64::new(0);
+/// The show's surface data rows, as LV1 keeps them: (driver id, mapper id) -> data.
+static ROWS: Mutex<BTreeMap<(String, String), Vec<u8>>> = Mutex::new(BTreeMap::new());
+/// How many SurfacesData (7040) params drivers sent.
+static ROW_SETS: AtomicU64 = AtomicU64::new(0);
 /// The commands drivers sent: (command, controller).
 static COMMANDS: Mutex<Vec<(u32, u64)>> = Mutex::new(Vec::new());
 /// The last SurfaceStatus a driver sent: (surface type, status, colour, picture).
@@ -59,6 +63,8 @@ fn model() -> std::sync::MutexGuard<'static, BTreeMap<Key, BTreeMap<u32, f64>>> 
 #[no_mangle]
 pub extern "C" fn fakecore_reset() {
     COMMANDS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    ROWS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    ROW_SETS.store(0, Ordering::SeqCst);
     let mut m = model();
     m.clear();
     for (k, key, scale, rcv) in [((0, 42, 0), 13.0, 3.0, 1.0), ((0, 43, 2), 5.0, 2.0, 1.0), ((0, 44, 0), 8.0, 2.0, 0.0)] {
@@ -176,10 +182,27 @@ pub extern "C" fn GetMixerAssignmentsWrapper(_: *mut c_void, _: *mut c_void) -> 
     0
 }
 /// Takes a SurfaceStatus the way LV1 does: the strings through their pointers, and -1
-/// for an empty surface type. Every other param is accepted and ignored.
+/// for an empty surface type. SurfacesData (7040) with merge 1: its rows are added or
+/// replaced by (driver id, mapper id), as `WCMixerCore::SetParamSurfaceData` does. Every
+/// other param is accepted and ignored.
 #[no_mangle]
 pub unsafe extern "C" fn SetMixerParamWrapper(_: *mut c_void, p: *mut c_void) -> i32 {
     let Some(head) = (p as *const ParamHeader).as_ref() else { return -1 };
+    if { head.type_ } == param::SURFACES_DATA {
+        let d = &*(p as *const MixerParamSurfacesData);
+        if { d.merge } != 1 {
+            return -1;
+        }
+        let (e, row) = (d.entries, std::mem::size_of::<SurfaceData>());
+        let mut rows = ROWS.lock().unwrap_or_else(|e| e.into_inner());
+        for i in 0..e.size as usize / row {
+            let r = &*(e.ptr.add(i * row) as *const SurfaceData);
+            let data = std::slice::from_raw_parts(r.data.ptr, r.data.size as usize).to_vec();
+            rows.insert((r.driver_id.text(), r.mapper_id.text()), data);
+        }
+        ROW_SETS.fetch_add(1, Ordering::SeqCst);
+        return 0;
+    }
     if { head.type_ } != param::SURFACE_STATUS {
         return 0;
     }
@@ -221,6 +244,23 @@ pub unsafe extern "C" fn SendMixerCommandWrapper(_: *mut c_void, c: *mut c_void)
     }
     COMMANDS.lock().unwrap_or_else(|e| e.into_inner()).push((cmd.command, cmd.controller));
     0
+}
+
+/// The row kept for (`driver`, `mapper`) into `out` (`cap` bytes); returns its length, or
+/// -1 when there is none.
+#[no_mangle]
+pub unsafe extern "C" fn fakecore_show_row(driver: *const std::ffi::c_char, mapper: *const std::ffi::c_char, out: *mut u8, cap: usize) -> isize {
+    let key = |p: *const std::ffi::c_char| std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned();
+    let rows = ROWS.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(d) = rows.get(&(key(driver), key(mapper))) else { return -1 };
+    std::ptr::copy_nonoverlapping(d.as_ptr(), out, d.len().min(cap));
+    d.len() as isize
+}
+
+/// How many SurfacesData params drivers sent.
+#[no_mangle]
+pub extern "C" fn fakecore_show_sets() -> u64 {
+    ROW_SETS.load(Ordering::SeqCst)
 }
 
 /// The commands sent so far as (command, controller) pairs, up to `max` of them into `out`

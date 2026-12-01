@@ -124,7 +124,7 @@ mod win {
     use std::time::{Duration, Instant};
 
     use super::shot;
-    use lv1_surface::abi::{ControllerInfo, CoreCallbacks, HostFn, ParamHeader, CALLBACK_EXPORTS};
+    use lv1_surface::abi::{ControllerInfo, CoreCallbacks, HostFn, MemObj, MixerParamSurfacesData, ParamHeader, SurfaceData, CALLBACK_EXPORTS};
     use rtpmidi::session::{PeerState, Session, SessionConfig};
 
     #[link(name = "kernel32")]
@@ -290,6 +290,16 @@ mod win {
             c.check(both, &format!("LV1's mixer start and show load answered in {} ms: {:?}", t1.elapsed().as_millis(), sent()));
             wait_for(300, || false);
             c.check(sent().len() == 2, "nothing else answered");
+            // That show had no TuneSync row: the current settings go into it.
+            let show_row: unsafe extern "C" fn(*const std::ffi::c_char, *const std::ffi::c_char, *mut u8, usize) -> isize = sym(core_dll, "fakecore_show_row");
+            let show_sets: unsafe extern "C" fn() -> u64 = sym(core_dll, "fakecore_show_sets");
+            let our_row = || {
+                let mut b = vec![0u8; 4096];
+                let n = show_row(c"io.github.flaviusemil.TuneSync".as_ptr(), c"TuneSync".as_ptr(), b.as_mut_ptr(), b.len());
+                (n >= 0).then(|| String::from_utf8_lossy(&b[..(n as usize).min(4096)]).into_owned())
+            };
+            let pushed = wait_for(2000, || our_row().is_some_and(|r| r.starts_with("[tune-remote]") && r.contains("channel=16\n")));
+            c.check(pushed, &format!("a show without TuneSync's row gets the current settings: {:?}", our_row()));
 
             // A playback rig joins the session and sends the cue.
             let rig = Session::new();
@@ -387,6 +397,30 @@ mod win {
                 pump(window_secs.saturating_sub(4) * 1000);
             }
 
+            // A show with TuneSync's own row (built as LV1 hands a load over: every row of the
+            // show, merge 0, flag 0x4): its settings apply and are saved, and are not sent back.
+            let ini = std::fs::read_to_string(dir.join("settings.ini")).unwrap_or_default();
+            let rows: [(&str, &str, Vec<u8>); 2] = [
+                ("com.Waves.Controller.MIDI", "com.Waves.Controller.MIDI", b"<MIDI/>".to_vec()),
+                ("io.github.flaviusemil.TuneSync", "TuneSync", ini.replace("channel=16\n", "channel=5\n").into_bytes()),
+            ];
+            let mut row_data: Vec<Vec<u8>> = rows.iter().map(|r| r.2.clone()).collect();
+            let mut entries: Vec<SurfaceData> = (0..2).map(|_| std::mem::zeroed()).collect();
+            for (i, (d, m, _)) in rows.iter().enumerate() {
+                entries[i].driver_id.set(d);
+                entries[i].mapper_id.set(m);
+                entries[i].data = MemObj { ptr: row_data[i].as_mut_ptr(), size: row_data[i].len() as u64, cap: row_data[i].len() as u64 };
+            }
+            let mut h = ParamHeader::new(7040);
+            h.f08[0] = 4;
+            let load = MixerParamSurfacesData { head: h, valid: 1, merge: 0, entries: MemObj { ptr: entries.as_mut_ptr() as *mut u8, size: 2 * 0x1E0, cap: 2 * 0x1E0 } };
+            let sets = show_sets();
+            param_changed(ctrl, &load as *const MixerParamSurfacesData as *const c_void);
+            let applied = wait_for(2000, || std::fs::read_to_string(dir.join("settings.ini")).unwrap_or_default().contains("channel=5\n"));
+            c.check(applied, "a show's own TuneSync settings apply and are saved (channel 16 -> 5)");
+            wait_for(300, || false);
+            c.check(show_sets() == sets, "and are not sent back to the show");
+
             rig.close();
             let destroy: Destroy = sym(drv, "WMSD_DestroyController");
             let t3 = Instant::now();
@@ -398,6 +432,7 @@ mod win {
         c.check(log.contains("D Harmonic Minor: set 2") && log.contains("skipped 1 locked"), "the change is in the log");
         c.check(log.contains("Bypass on: set 2") && log.contains("Bypass off: set 2"), "the bypass is in the log");
         c.check(log.contains("LV1 loaded a show: answered") && log.contains("LV1's mixer start"), "the answers are in the log");
+        c.check(log.contains("LV1 loaded a show without TuneSync settings") && log.contains("LV1 loaded a show: its TuneSync settings apply"), "both show loads are in the log");
         c.check(log.contains("Bypass on Ch 44: set 1 (Ch 44 (slot 3))") && log.contains("Bypass off Ch 44: set 1"), "one channel's bypass is in the log");
         println!("lv1sim: {} passed, {} failed", c.0, c.1);
         if c.1 == 0 {

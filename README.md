@@ -94,6 +94,12 @@ Download the latest release from **[Releases](https://github.com/flaviusemil/tun
 The setup installs `TuneSync_Control.dll` into LV1's `Modules` folder. Settings and the log are
 kept in `%ProgramData%\TuneSync`. Uninstall from Windows Settings → Apps, with LV1 closed.
 
+**Settings follow the show file.** TuneSync keeps all its settings (MIDI input, RTP-MIDI and its
+remembered peers, channel, scale CC, spelling) in the LV1 show as well, as LV1's own MIDI
+surfaces do. Loading a show brings back the TuneSync settings saved with it; a show saved
+before TuneSync had none keeps the current ones and takes them in. As with any change in
+LV1, save the show to keep the settings in it. `settings.ini` holds the last ones used.
+
 ### macOS
 
 1. Quit eMotion LV1 and unzip `TuneSync-<version>-macos.zip`.

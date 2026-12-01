@@ -378,6 +378,35 @@ The window is about 480 px wide. From top to bottom:
 preset blob (WMSD_GetPreset) only holds a version marker, because LV1 writes its preferences
 file only when it closes cleanly.
 
+**Settings in the show file** (0.1.18; Flavius, 2026-12-01: "Doesn't the rest of the control
+plugins safe per show file?", then "Everything" rather than only the musical settings). An
+LV1 show is SQLite, and its `surface_data` table keeps one row per surface: (driver_id,
+driver_version, mapper_id, data), unique on (driver_id, mapper_id). Waves' MIDI and MiDiPLUS
+surfaces keep XML there, MyRemote its own text. TuneSync's row is
+(`io.github.flaviusemil.TuneSync`, its version, `TuneSync`, the settings.ini text):
+- **Out:** after every settings change (the window, a remembered peer, the C API) TuneSync
+  sends its row as mixer param 7040 `WSMixerParamSurfacesData` with one entry and merge 1.
+  LV1 merges it into its rows and writes them into the open show; the show file has them
+  once saved. LV1 never asks for them at save time (Waves' MIDI surface also sends on
+  every change).
+- **In:** at a show load LV1 hands every surface all of the show's rows (7040, merge 0,
+  flag 0x4, valid only during the call; see "Answering what LV1 waits for"). TuneSync copies
+  its row out (through `safe_copy`; strings read through their pointers, as LV1 compares
+  them), then, on its answer thread, applies and saves the show's settings without sending
+  them back. A show with no TuneSync row (from before, or new) keeps the current settings
+  and gets them sent, so it has them once saved.
+- **Layout** (LV1 17.3's Mac MixerCoreSG and MIDI_Control symbols, checked against LV1
+  16.5's Windows MIDI_Control.dll, which builds and walks the same): the param is 0x52
+  bytes: the header, valid (u8, 1) at +0x35, merge (u32) at +0x36, and the rows as a
+  `WCStMemObj` {ptr, size in bytes, capacity} at +0x3A. A row is 0x1E0 bytes: driver_id at
+  +0x000, mapper_id at +0x098 (both `WCFixedString<127>`), the data `WCStMemObj` at +0x130,
+  driver_version at +0x148. LV1 skips a row with empty data when it saves (a row can't be
+  deleted) and refuses 256 rows or more.
+- **Tests:** the param's bytes and the row finder (unit), the runtime (a change goes to the
+  show, a show's settings apply and are not echoed, a show without keeps and gets the
+  current ones), and both simulators: the fake core keeps the rows as LV1 does, an empty
+  show load gets TuneSync's row, and a show with TuneSync's row (channel 5) applies it.
+
 ## Proven on the rig (2026-11-23)
 
 LV1 17.3.108.193 on the show PC (Windows 11 26200, 3840x2160 at 175 %), TuneSync 0.1.0

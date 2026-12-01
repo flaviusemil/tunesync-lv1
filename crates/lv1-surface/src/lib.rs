@@ -17,5 +17,5 @@ pub mod driver;
 pub mod host;
 mod os;
 
-pub use driver::{DriverInfo, SurfaceDriver};
+pub use driver::{DriverInfo, ShowDataKey, SurfaceDriver};
 pub use host::{Fault, Lv1};

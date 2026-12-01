@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use lv1_surface::driver::Answer;
 use lv1_surface::host::Fault;
-use lv1_surface::{export_surface_driver, DriverInfo, Lv1, SurfaceDriver};
+use lv1_surface::{export_surface_driver, DriverInfo, Lv1, ShowDataKey, SurfaceDriver};
 use tunesync_host::filelog::early_line;
 use tunesync_host::sys::data_dir;
 use tunesync::log::Level;
@@ -102,6 +102,9 @@ fn picture_dir() -> Option<std::path::PathBuf> {
     None
 }
 
+/// TuneSync's row in show files: its settings.ini text (everything follows the show).
+const SHOW_KEY: ShowDataKey = ShowDataKey { driver_id: "io.github.flaviusemil.TuneSync", mapper_id: "TuneSync", version: VERSION };
+
 /// One TuneSync per LV1: a second surface would fight over the MIDI port and UDP 5004.
 static RUNNING: AtomicBool = AtomicBool::new(false);
 
@@ -126,8 +129,14 @@ impl SurfaceDriver for TuneSync {
         let l2 = lv1.clone();
         let health = move || l2.fault().map(|c| format!("LV1 refused a control call (exception 0x{c:08X}): TuneSync stays passive until LV1 restarts"));
         let pic = picture();
+        let l4 = lv1.clone();
+        let show = move |ini: &str| match l4.set_show_data(&SHOW_KEY, ini.as_bytes()) {
+            Ok(0) => Ok(()),
+            Ok(rc) => Err(format!("LV1 said {rc}")),
+            Err(f) => Err(format!("fault 0x{:08X}", f.0)),
+        };
         let rt = Runtime::start(
-            RuntimeConfig { health: Some(Box::new(health)), ..RuntimeConfig::new(data_dir(), format!("TuneSync {VERSION}")) },
+            RuntimeConfig { health: Some(Box::new(health)), show: Some(Box::new(show)), ..RuntimeConfig::new(data_dir(), format!("TuneSync {VERSION}")) },
             Box::new(mixer::Lv1Mixer { lv1: lv1.clone(), picture: pic.clone() }),
         );
         if pic.is_empty() {
@@ -167,6 +176,14 @@ impl SurfaceDriver for TuneSync {
         // LV1 writes its preferences only when it closes cleanly, so the settings live in
         // settings.ini; the preset is a version marker.
         b"TS01\0\0\0\0"
+    }
+
+    fn show_data_key() -> Option<ShowDataKey> {
+        Some(SHOW_KEY)
+    }
+
+    fn show_loaded(&self, data: Option<Vec<u8>>) {
+        self.rt.show_loaded(data.as_deref().map(String::from_utf8_lossy).as_deref());
     }
 
     fn answered(&self, what: Answer, rc: Result<i32, Fault>) {

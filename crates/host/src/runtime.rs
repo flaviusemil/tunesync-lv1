@@ -24,6 +24,9 @@ use crate::midi::{split_midi, MidiIn};
 use crate::rtp::{RtpService, RtpView};
 use crate::sys::{clock_text, now_ms, now_us, Worker};
 
+/// Where the settings go to be kept in the show file ([`RuntimeConfig::show`]).
+pub type ShowStore = Box<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
+
 pub struct RuntimeConfig {
     /// Where settings.ini and tunesync.log live.
     pub dir: PathBuf,
@@ -37,12 +40,16 @@ pub struct RuntimeConfig {
     /// TuneSync runs the RTP-MIDI session and DNS-SD. Off: `rtp_*` settings are kept but
     /// not used.
     pub rtp: bool,
+    /// Where the settings also go, as settings.ini text, after every change: LV1 keeps them
+    /// in the show file (Flavius, 2026-12-01: everything follows the show). The show's own
+    /// come back through [`Runtime::show_loaded`].
+    pub show: Option<ShowStore>,
 }
 
 impl RuntimeConfig {
     /// The whole runtime: TuneSync's own MIDI input and RTP-MIDI, no health check.
     pub fn new(dir: impl Into<PathBuf>, title: impl Into<String>) -> Self {
-        RuntimeConfig { dir: dir.into(), title: title.into(), health: None, local_midi: true, rtp: true }
+        RuntimeConfig { dir: dir.into(), title: title.into(), health: None, local_midi: true, rtp: true, show: None }
     }
 }
 
@@ -94,6 +101,7 @@ impl Wake {
 }
 
 pub struct Runtime {
+    show: Option<ShowStore>,
     log: Arc<LogRing>,
     file: Arc<FileLog>,
     engine: Arc<Engine>,
@@ -150,6 +158,7 @@ impl Runtime {
         }
 
         let rt = Arc::new(Runtime {
+            show: cfg.show,
             log,
             file,
             engine,
@@ -246,8 +255,13 @@ impl Runtime {
         self.settings.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    /// Change the settings: saved and applied at once.
+    /// Change the settings: saved, applied and sent to the show at once.
     pub fn update(&self, change: impl FnOnce(&mut Settings)) {
+        let s = self.replace(change);
+        self.to_show(&s);
+    }
+
+    fn replace(&self, change: impl FnOnce(&mut Settings)) -> Settings {
         let s = {
             let mut g = self.settings.lock().unwrap_or_else(|e| e.into_inner());
             change(&mut g);
@@ -258,6 +272,36 @@ impl Runtime {
         };
         self.save(&s);
         self.apply(&s);
+        s
+    }
+
+    fn to_show(&self, s: &Settings) {
+        if let Some(Err(e)) = self.show.as_ref().map(|f| f(&to_ini(s))) {
+            self.log.add(Level::Warn, format!("the settings could not go into the show ({e}): they hold in settings.ini"));
+        }
+    }
+
+    /// LV1 loaded a show: `ini` is the TuneSync settings kept in it, `None` when it has
+    /// none (a show from before, or a new one). The show's apply and are saved as the
+    /// current ones (not sent back: the show has them); without any, the current ones stay
+    /// and go into the show, which keeps them when it is saved.
+    pub fn show_loaded(&self, ini: Option<&str>) {
+        match ini {
+            Some(ini) => {
+                let mut warnings = Vec::new();
+                let shown = from_ini(ini, &mut warnings);
+                for w in warnings {
+                    self.log.add(Level::Warn, format!("the show's TuneSync settings: {w}"));
+                }
+                let same = shown == self.settings();
+                self.replace(|s| *s = shown);
+                self.log.add(Level::Info, format!("LV1 loaded a show: its TuneSync settings apply{}", if same { " (as they were)" } else { "" }));
+            }
+            None => {
+                self.log.add(Level::Info, "LV1 loaded a show without TuneSync settings: the current ones stay, and go into the show (kept when it is saved)");
+                self.to_show(&self.settings());
+            }
+        }
     }
 
     /// MIDI from the host's own inputs: one or more whole messages (running status is

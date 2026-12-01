@@ -17,6 +17,15 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 
 use crate::abi::{command, message, param, put_cstr, ControllerInfo, CoreCallbacks, MixerCommand, PARAM_ON_SESSION_LOAD};
+
+/// The row a surface keeps in show files (the `surface_data` table): LV1 keys it by driver
+/// and mapper id, 127 bytes each at most.
+#[derive(Clone, Copy, Debug)]
+pub struct ShowDataKey {
+    pub driver_id: &'static str,
+    pub mapper_id: &'static str,
+    pub version: &'static str,
+}
 use crate::host::{safe_copy, verify_callbacks, Fault, Lv1};
 
 /// What LV1 waited for and got.
@@ -55,6 +64,14 @@ pub trait SurfaceDriver: Send + Sync + Sized + 'static {
     }
     /// LV1 was answered (from a thread of its own); `rc` is SendMixerCommand's result.
     fn answered(&self, _what: Answer, _rc: Result<i32, Fault>) {}
+    /// The row this surface keeps in show files, if it keeps one: send it with
+    /// [`Lv1::set_show_data`] whenever it changes, and get it back in [`Self::show_loaded`].
+    fn show_data_key() -> Option<ShowDataKey> {
+        None
+    }
+    /// LV1 loaded a show: this surface's row in it, `None` when the show has none. Called
+    /// from a thread of its own once LV1 was answered.
+    fn show_loaded(&self, _data: Option<Vec<u8>>) {}
 }
 
 /// What LV1 holds as the controller pointer.
@@ -163,10 +180,69 @@ pub fn reply_to_message(msg: &[u8]) -> Option<u32> {
     (u32_at(msg, 0x20)? == message::MIXER_START).then_some(command::MIXER_START_APPLIED)
 }
 
+/// The most rows LV1 hands over (its Get refuses 256 or more) and the most data one row may
+/// carry here.
+const MAX_ROWS: usize = 256;
+const MAX_ROW_DATA: usize = 1 << 20;
+
+// A WCFixedString's text, read through its pointer as LV1 does (at most 127 bytes).
+unsafe fn text_at(begin: *const u8) -> Option<String> {
+    let mut b = [0u8; 0x80];
+    if !safe_copy(b.as_mut_ptr(), begin, b.len()) {
+        return None;
+    }
+    let n = b.iter().position(|&c| c == 0)?;
+    Some(String::from_utf8_lossy(&b[..n]).into_owned())
+}
+
+/// This surface's row in a show load's surface data (param 7040 with merge 0: every row of
+/// the show), found by driver and mapper id; `None` when the show has none, or when
+/// `param` is not such a load. Everything is read through [`safe_copy`], and only while
+/// LV1's call lasts: LV1 frees it afterwards.
+///
+/// # Safety
+/// `param` from LV1 (or null).
+pub unsafe fn find_show_data(param: *const c_void, driver_id: &str, mapper_id: &str) -> Option<Vec<u8>> {
+    use crate::abi::{MixerParamSurfacesData, SurfaceData};
+    let mut p = std::mem::MaybeUninit::<MixerParamSurfacesData>::uninit();
+    if !safe_copy(p.as_mut_ptr() as *mut u8, param as *const u8, std::mem::size_of::<MixerParamSurfacesData>()) {
+        return None;
+    }
+    let p = p.assume_init();
+    if { p.head.type_ } != param::SURFACES_DATA || { p.merge } != 0 {
+        return None;
+    }
+    let (rows, row) = (p.entries, std::mem::size_of::<SurfaceData>());
+    let size = rows.size as usize;
+    if !size.is_multiple_of(row) || size / row >= MAX_ROWS {
+        return None;
+    }
+    for i in 0..size / row {
+        let mut r = std::mem::MaybeUninit::<SurfaceData>::uninit();
+        if !safe_copy(r.as_mut_ptr() as *mut u8, rows.ptr.wrapping_add(i * row), row) {
+            return None;
+        }
+        let r = r.assume_init();
+        if text_at(r.driver_id.begin).as_deref() != Some(driver_id) || text_at(r.mapper_id.begin).as_deref() != Some(mapper_id) {
+            continue;
+        }
+        let d = r.data;
+        let n = d.size as usize;
+        if n > MAX_ROW_DATA {
+            return None;
+        }
+        let mut v = vec![0u8; n];
+        return (n == 0 || safe_copy(v.as_mut_ptr(), d.ptr, n)).then_some(v);
+    }
+    None
+}
+
 /// Sends `command` for the controller `ctrl` from a thread of its own (a driver never
 /// calls LV1 inside one of LV1's broadcasts). LV1 sets up what it waits on before it
 /// broadcasts, so a reply a moment later counts.
-unsafe fn answer<D: SurfaceDriver>(ctrl: *mut c_void, command: u32, what: Answer) {
+/// `show`: for a show load, the driver's row from it (copied during LV1's call), handed to
+/// [`SurfaceDriver::show_loaded`] after the answer.
+unsafe fn answer<D: SurfaceDriver>(ctrl: *mut c_void, command: u32, what: Answer, show: Option<Option<Vec<u8>>>) {
     let Some(c) = (ctrl as *const Controller<D>).as_ref() else { return };
     let Some(lv1) = c.lv1.clone() else { return };
     let at = ctrl as usize;
@@ -175,6 +251,9 @@ unsafe fn answer<D: SurfaceDriver>(ctrl: *mut c_void, command: u32, what: Answer
         // SAFETY: a controller is never freed (destroy_controller leaves it allocated).
         if let Some(d) = unsafe { (at as *const Controller<D>).as_ref() }.and_then(|c| c.driver.as_ref()) {
             d.answered(what, rc);
+            if let Some(row) = show {
+                d.show_loaded(row);
+            }
         }
     });
 }
@@ -186,7 +265,8 @@ pub unsafe fn mixer_param_was_changed<D: SurfaceDriver>(ctrl: *mut c_void, param
         let mut head = [0u8; 0x2C];
         if safe_copy(head.as_mut_ptr(), param as *const u8, head.len()) {
             if let Some(cmd) = reply_to_param(&head) {
-                answer::<D>(ctrl, cmd, Answer::ShowLoaded);
+                let show = D::show_data_key().map(|k| find_show_data(param, k.driver_id, k.mapper_id));
+                answer::<D>(ctrl, cmd, Answer::ShowLoaded, show);
             }
         }
         0
@@ -200,7 +280,7 @@ pub unsafe fn mixer_message_sent<D: SurfaceDriver>(ctrl: *mut c_void, msg: *cons
         let mut head = [0u8; 0x24];
         if safe_copy(head.as_mut_ptr(), msg as *const u8, head.len()) {
             if let Some(cmd) = reply_to_message(&head) {
-                answer::<D>(ctrl, cmd, Answer::MixerStarted);
+                answer::<D>(ctrl, cmd, Answer::MixerStarted, None);
             }
         }
         0
@@ -311,6 +391,44 @@ mod tests {
         h.f08[0..4].copy_from_slice(&flags.to_le_bytes());
         // SAFETY: a plain packed struct as bytes.
         unsafe { std::mem::transmute(h) }
+    }
+
+    /// A show load's surface data as LV1 hands it over: every row of the show, ours among
+    /// Waves' own. Ours is found by driver and mapper id, through the strings' pointers.
+    #[test]
+    fn our_row_is_found_in_a_show_load() {
+        use crate::abi::{MemObj, MixerParamSurfacesData, SurfaceData};
+        let rows: [(&str, &str, &[u8]); 3] = [
+            ("com.Waves.Controller.MIDI", "com.Waves.Controller.MIDI", b"<MIDI/>"),
+            ("io.github.flaviusemil.TuneSync", "TuneSync", b"[tune-remote]\nchannel=5\n"),
+            ("com.waves.MixerController_MyMon_Control", "MyRemote", b"1003;528;"),
+        ];
+        let mut data: Vec<Vec<u8>> = rows.iter().map(|r| r.2.to_vec()).collect();
+        // SAFETY: SurfaceData is plain bytes and pointers; zeroed then filled in place.
+        let mut entries: Vec<SurfaceData> = (0..3).map(|_| unsafe { std::mem::zeroed() }).collect();
+        for (i, (d, m, _)) in rows.iter().enumerate() {
+            entries[i].driver_id.set(d);
+            entries[i].mapper_id.set(m);
+            entries[i].data = MemObj { ptr: data[i].as_mut_ptr(), size: data[i].len() as u64, cap: data[i].len() as u64 };
+        }
+        let load = |n: usize, merge: u32| MixerParamSurfacesData {
+            head: { let mut h = ParamHeader::new(param::SURFACES_DATA); h.f08[0] = 4; h },
+            valid: 1,
+            merge,
+            entries: MemObj { ptr: entries.as_ptr() as *mut u8, size: (n * 0x1E0) as u64, cap: (n * 0x1E0) as u64 },
+        };
+        let key = ("io.github.flaviusemil.TuneSync", "TuneSync");
+        let find = |p: &MixerParamSurfacesData| unsafe { find_show_data(p as *const MixerParamSurfacesData as *const c_void, key.0, key.1) };
+        assert_eq!(find(&load(3, 0)), Some(b"[tune-remote]\nchannel=5\n".to_vec()));
+        assert_eq!(find(&load(1, 0)), None, "a show without TuneSync's row");
+        assert_eq!(find(&load(3, 1)), None, "a surface's own update, not a load");
+        assert_eq!(unsafe { find_show_data(std::ptr::null(), key.0, key.1) }, None);
+        let mut broken = load(3, 0);
+        broken.entries.size = 0x1E0 * 3 + 7;
+        assert_eq!(find(&broken), None, "a size that is not whole rows");
+        broken.entries.size = 0x1E0 * 300;
+        assert_eq!(find(&broken), None, "more rows than LV1 ever sends");
+        assert_eq!(unsafe { find_show_data(&load(3, 0) as *const _ as *const c_void, key.0, "Other") }, None, "the mapper must match too");
     }
 
     /// LV1 waits up to 10 s, at every show load, for each surface to answer the surface
